@@ -7,7 +7,7 @@ The open hardware and firmware radio-control ecosystem for convention droids, co
 _Avoid_: R2-Remote (legacy repository slug), ArtooMote (deprecated mobile prototype).
 
 **R2Mote Lite**:
-Portable transmitter bridge module (worn in a pocket or clipped onto a gamepad) that captures inputs from an off-the-shelf controller and relays them over the RF link to **R2Mote RX**, while surfacing **Droid Telemetry** on an optional display or via **Controller Rumble**.
+Portable transmitter bridge module (worn in a pocket or clipped to a belt, with optional gamepad mount) that captures inputs from an off-the-shelf controller under **Convention Lock** and relays them over the RF link to **R2Mote RX**, surfacing **Droid Telemetry** on an optional display or via **Controller Rumble** with zero onboard audio alarms.
 _Avoid_: Dongle, Relay.
 
 **R2Mote Pro**:
@@ -28,7 +28,10 @@ Browser-based flashing and configuration portal allowing builders to install and
 Live health and activity state originating from the droid—battery levels, bus presence, RF link quality, active sound playback (whether a sound is playing and its identifier), and active choreography/FX—sent back from **R2Mote RX** to **R2Mote Lite** or **R2Mote Pro**.
 
 **Controller Rumble**:
-Haptic vibration patterns triggered on the operator's gamepad by **R2Mote Lite** to communicate critical **Droid Telemetry** or link alerts without looking away from the crowd.
+Configurable haptic vibration signatures triggered on the operator's gamepad by **R2Mote Lite** (and optionally disabled at flash or runtime) to communicate **Droid Telemetry** alerts, link status, and acknowledged sound/FX triggers without looking away from the crowd.
+
+**Convention Lock**:
+Single-controller wireless allowlist mode on **R2Mote Lite** that rejects stray controller connections while driving in a crowded hall, opening pairing only on explicit physical button action while disarmed (with automatic wired override when a USB controller is plugged in).
 
 **Carrier Board**:
-Stage 1 hand-solderable PCB hosting off-the-shelf microcontroller, radio, and power modules on headers to validate convention performance prior to Stage 2 custom SMD PCBA manufacturing.
+Stage 1 hand-solderable PCB hosting off-the-shelf microcontroller, radio, and optional add-on modules on headers to validate convention performance prior to Stage 2 custom SMD PCBA manufacturing.
