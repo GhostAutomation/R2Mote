@@ -25,7 +25,7 @@ Browser-based flashing and configuration portal allowing builders to install and
 ## Concepts
 
 **Droid Telemetry**:
-Health and status data originating from the droid (battery levels, bus presence, RF link quality, active mode) sent back from **R2Mote RX** to the operator.
+Live health and activity state originating from the droid—battery levels, bus presence, RF link quality, active sound playback (whether a sound is playing and its identifier), and active choreography/FX—sent back from **R2Mote RX** to **R2Mote Lite** or **R2Mote Pro**.
 
 **Controller Rumble**:
 Haptic vibration patterns triggered on the operator's gamepad by **R2Mote Lite** to communicate critical **Droid Telemetry** or link alerts without looking away from the crowd.
