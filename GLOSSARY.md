@@ -20,7 +20,7 @@ Universal droid-side receiver board that decodes RF commands from **R2Mote Lite*
 Private mobile companion application dedicated exclusively to configuring and inspecting C2B5 over short-range Bluetooth, kept separate from the shared **R2Mote** hardware ecosystem.
 
 **R2Mote Web Flasher**:
-Browser-based flashing and configuration portal allowing builders to install and customize **R2Mote Lite** and **R2Mote RX** firmware over USB or OTA.
+Zero-backend browser portal allowing builders to install **R2Mote Lite** and **R2Mote RX** firmware over USB, provision attached radio sub-modules (via guided presets or custom binary upload), and customize runtime settings or test live inputs over USB and **Maintenance Mode** Wi-Fi.
 
 ## Concepts
 
@@ -32,6 +32,9 @@ Configurable haptic vibration signatures triggered on the operator's gamepad by 
 
 **Convention Lock**:
 Single-controller wireless allowlist mode on **R2Mote Lite** that rejects stray controller connections while driving in a crowded hall, opening pairing only on explicit physical button action while disarmed (with automatic wired override when a USB controller is plugged in).
+
+**Maintenance Mode**:
+Explicit button-triggered configuration and over-the-air update state on **R2Mote Lite** or **R2Mote RX** (`5 s` physical hold while disarmed) that locks droid outputs in failsafe, suspends active driving links, and opens a local Wi-Fi portal with zero automatic convention Wi-Fi timers.
 
 **Carrier Board**:
 Stage 1 hand-solderable PCB hosting off-the-shelf microcontroller, radio, and optional add-on modules on headers to validate convention performance prior to Stage 2 custom SMD PCBA manufacturing.
