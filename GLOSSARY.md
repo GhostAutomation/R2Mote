@@ -14,7 +14,7 @@ _Avoid_: Dongle, Relay.
 Future full custom handheld transmitter with integrated physical controls and display that speaks the same over-the-air RF protocol to **R2Mote RX** as **R2Mote Lite**.
 
 **R2Mote RX**:
-Universal droid-side receiver board that decodes RF commands from **R2Mote Lite** or **R2Mote Pro** onto droid buses (CAN, UART, SBUS, or optional PWM) and returns **Droid Telemetry** to the operator.
+Universal droid-side receiver board that decodes RF commands from **R2Mote Lite** or **R2Mote Pro** onto droid buses (CAN, **R2Mote Framed UART**, SBUS, IBUS, or optional PWM), enforces **End-to-End Failsafe**, and returns **Droid Telemetry** to the operator.
 
 **R2Mote App**:
 Private mobile companion application dedicated exclusively to configuring and inspecting C2B5 over short-range Bluetooth, kept separate from the shared **R2Mote** hardware ecosystem.
@@ -26,6 +26,12 @@ Zero-backend browser portal allowing builders to install **R2Mote Lite** and **R
 
 **Droid Telemetry**:
 Live health and activity state originating from the droid—battery levels, bus presence, RF link quality, active sound playback (whether a sound is playing and its identifier), and active choreography/FX—sent back from **R2Mote RX** to **R2Mote Lite** or **R2Mote Pro**.
+
+**R2Mote Framed UART**:
+Clean bidirectional serial protocol between **R2Mote RX** and a droid brain that exposes pre-decoded controller axes, buttons, failsafe state, and **Droid Telemetry** while encapsulating all internal ExpressLRS/CRSF framing inside **R2Mote**.
+
+**End-to-End Failsafe**:
+Two-hop safety cutoff across **R2Mote Lite** and **R2Mote RX** that halts droid motion within milliseconds if either the operator's controller link or the RF link drops, preventing frozen last-stick runaways and requiring neutral stick return before re-arming.
 
 **Controller Rumble**:
 Configurable haptic vibration signatures triggered on the operator's gamepad by **R2Mote Lite** (and optionally disabled at flash or runtime) to communicate **Droid Telemetry** alerts, link status, and acknowledged sound/FX triggers without looking away from the crowd.
