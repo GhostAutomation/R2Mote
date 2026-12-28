@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#070C18"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#1E293B" stroke-width="8"/>
+  <!-- Astromech Dome Silhouette -->
+  <path d="M116 284C116 206.68 178.68 144 256 144C333.32 144 396 206.68 396 284V316H116V284Z" fill="#0F172A" stroke="#38BDF8" stroke-width="14"/>
+  <!-- Astromech Blue Panels -->
+  <rect x="148" y="276" width="54" height="22" rx="4" fill="#0EA5E9"/>
+  <rect x="310" y="276" width="54" height="22" rx="4" fill="#0EA5E9"/>
+  <path d="M214 162H298V198H214V162Z" fill="#0EA5E9"/>
+  <!-- Photoreceptor Eye & Holo Amber Indicator -->
+  <circle cx="256" cy="236" r="28" fill="#060A12" stroke="#38BDF8" stroke-width="10"/>
+  <circle cx="256" cy="236" r="10" fill="#38BDF8"/>
+  <circle cx="322" cy="244" r="12" fill="#F59E0B"/>
+  <!-- 2.4 GHz ExpressLRS RF Waves -->
+  <path d="M196 108C230 82 282 82 316 108" stroke="#38BDF8" stroke-width="12" stroke-linecap="round"/>
+  <path d="M166 80C218 42 294 42 346 80" stroke="#F59E0B" stroke-width="10" stroke-linecap="round" opacity="0.9"/>
+  <!-- Base Telemetry Readout Bar -->
+  <rect x="116" y="344" width="280" height="54" rx="14" fill="#0F172A" stroke="#334155" stroke-width="6"/>
+  <circle cx="152" cy="371" r="9" fill="#10B981"/>
+  <rect x="178" y="363" width="96" height="16" rx="4" fill="#38BDF8" opacity="0.85"/>
+  <rect x="290" y="363" width="76" height="16" rx="4" fill="#F59E0B" opacity="0.85"/>
+</svg>

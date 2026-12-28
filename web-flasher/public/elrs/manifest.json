@@ -1,0 +1,48 @@
+{
+  "stock_elrs_version": "4.0.2",
+  "regulatory_domain": "EU_CE_2400",
+  "wifi_on_interval": -1,
+  "rcvr_uart_baud": 420000,
+  "targets": {
+    "R2MOTE_LITE": [
+      {
+        "id": "radiomaster_xr1",
+        "name": "RadioMaster XR1 Nano (Internal RX_AS_TX 100mW)",
+        "file": "elrs-v4.0.2-xr1-rx_as_tx-eu_ce_2400-nowifi.bin",
+        "max_power_mw": 100
+      },
+      {
+        "id": "radiomaster_rp3_v2",
+        "name": "RadioMaster RP3 V2 Diversity (Internal RX_AS_TX 100mW)",
+        "file": "elrs-v4.0.2-rp3_v2-rx_as_tx-eu_ce_2400-nowifi.bin",
+        "max_power_mw": 100
+      }
+    ],
+    "R2MOTE_RX": [
+      {
+        "id": "radiomaster_xr1",
+        "name": "RadioMaster XR1 Nano (RX)",
+        "file": "elrs-v4.0.2-xr1-rx-eu_ce_2400-nowifi.bin",
+        "max_power_mw": 100
+      },
+      {
+        "id": "radiomaster_rp3_v2",
+        "name": "RadioMaster RP3 V2 Diversity (RX)",
+        "file": "elrs-v4.0.2-rp3_v2-rx-eu_ce_2400-nowifi.bin",
+        "max_power_mw": 100
+      },
+      {
+        "id": "radiomaster_rp1",
+        "name": "RadioMaster RP1 Nano (RX 10mW)",
+        "file": "elrs-v4.0.2-rp1-rx-eu_ce_2400-nowifi.bin",
+        "max_power_mw": 10
+      },
+      {
+        "id": "radiomaster_rp2",
+        "name": "RadioMaster RP2 Ceramic Tower (RX 10mW)",
+        "file": "elrs-v4.0.2-rp2-rx-eu_ce_2400-nowifi.bin",
+        "max_power_mw": 10
+      }
+    ]
+  }
+}
