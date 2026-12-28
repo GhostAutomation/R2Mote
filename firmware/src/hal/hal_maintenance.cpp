@@ -393,9 +393,8 @@ bool startSoftAp10_0_0_1(const R2MoteConfig& cfg) {
     const char* pass = (std::strlen(cfg.wifi_pass) >= kWifiPassMinLen)
                            ? cfg.wifi_pass
                            : "r2builders";
-    std::strncpy(reinterpret_cast<char*>(wifi_cfg.ap.password),
-                 pass,
-                 sizeof(wifi_cfg.ap.password) - 1);
+    const size_t ap_pass_len = std::min(std::strlen(pass), sizeof(wifi_cfg.ap.password) - 1);
+    std::memcpy(wifi_cfg.ap.password, pass, ap_pass_len);
     wifi_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
     wifi_cfg.ap.pmf_cfg.required = false;
 
@@ -440,10 +439,10 @@ bool startWifiMaintenanceNetwork(const R2MoteConfig& cfg) {
         esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifiEventHandler, nullptr, &h_ip);
 
         wifi_config_t sta_cfg = {};
-        std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.ssid),
-                     cfg.wifi_ssid, sizeof(sta_cfg.sta.ssid) - 1);
-        std::strncpy(reinterpret_cast<char*>(sta_cfg.sta.password),
-                     cfg.wifi_pass, sizeof(sta_cfg.sta.password) - 1);
+        const size_t ssid_n = std::min(std::strlen(cfg.wifi_ssid), sizeof(sta_cfg.sta.ssid));
+        const size_t pass_n = std::min(std::strlen(cfg.wifi_pass), sizeof(sta_cfg.sta.password) - 1);
+        std::memcpy(sta_cfg.sta.ssid, cfg.wifi_ssid, ssid_n);
+        std::memcpy(sta_cfg.sta.password, cfg.wifi_pass, pass_n);
         sta_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
 
         esp_wifi_set_mode(WIFI_MODE_STA);

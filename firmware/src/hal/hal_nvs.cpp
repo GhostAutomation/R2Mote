@@ -45,8 +45,7 @@ void readStrOrKeep(nvs_handle_t h, const char* key, char* dst, size_t dst_cap) {
         len = sizeof(tmp);
     }
     if (nvs_get_str(h, key, tmp, &len) == ESP_OK) {
-        std::strncpy(dst, tmp, dst_cap - 1);
-        dst[dst_cap - 1] = '\0';
+        std::snprintf(dst, dst_cap, "%s", tmp);
     }
 }
 

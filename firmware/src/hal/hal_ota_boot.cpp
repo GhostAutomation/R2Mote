@@ -101,11 +101,17 @@ bool verifyAndConfirmOtaBootSlot(bool all_self_tests_passed,
     if (out_was_pending_verify) *out_was_pending_verify = false;
     if (out_marked_valid) *out_marked_valid = false;
 
-    // Verify compiled sentinel integrity in .rodata_custom_desc
-    volatile const uint32_t* magic_ptr = &g_r2mote_image_sentinel.magic;
+    // Verify compiled sentinel integrity in .rodata_custom_desc without taking packed-member address
+    R2MoteImageSentinel sentinel_copy{};
+    const volatile uint8_t* raw_sentinel =
+        reinterpret_cast<const volatile uint8_t*>(&g_r2mote_image_sentinel);
+    auto* dst_bytes = reinterpret_cast<uint8_t*>(&sentinel_copy);
+    for (size_t i = 0; i < sizeof(R2MoteImageSentinel); ++i) {
+        dst_bytes[i] = raw_sentinel[i];
+    }
     const bool sentinel_ok =
-        (*magic_ptr == kR2MoteSentinelMagic) &&
-        (std::strcmp(g_r2mote_image_sentinel.role, roleSentinelName(activeCompiledRole())) == 0);
+        (sentinel_copy.magic == kR2MoteSentinelMagic) &&
+        (std::strcmp(sentinel_copy.role, roleSentinelName(activeCompiledRole())) == 0);
 
     const bool boot_healthy = all_self_tests_passed && sentinel_ok;
 
@@ -148,22 +154,22 @@ void populateFirmwareInfo(OperatingMode mode, FirmwareInfoSnapshot* out_info) {
     *out_info = FirmwareInfoSnapshot{};
     out_info->role = activeCompiledRole();
     out_info->flash_mb = g_r2mote_image_sentinel.flash_mb;
-    std::strncpy(out_info->fw_version, g_r2mote_image_sentinel.fw_version,
-                 sizeof(out_info->fw_version) - 1);
-    out_info->fw_version[sizeof(out_info->fw_version) - 1] = '\0';
+    std::snprintf(out_info->fw_version, sizeof(out_info->fw_version), "%.*s",
+                  static_cast<int>(sizeof(g_r2mote_image_sentinel.fw_version)),
+                  g_r2mote_image_sentinel.fw_version);
 
     const esp_partition_t* running = esp_ota_get_running_partition();
     if (running != nullptr) {
-        std::strncpy(out_info->running_partition, running->label,
-                     sizeof(out_info->running_partition) - 1);
+        std::snprintf(out_info->running_partition, sizeof(out_info->running_partition),
+                      "%s", running->label);
         out_info->running_partition_addr = running->address;
         out_info->running_partition_size = running->size;
     }
 
     const esp_partition_t* next_ota = esp_ota_get_next_update_partition(nullptr);
     if (next_ota != nullptr) {
-        std::strncpy(out_info->next_ota_partition, next_ota->label,
-                     sizeof(out_info->next_ota_partition) - 1);
+        std::snprintf(out_info->next_ota_partition, sizeof(out_info->next_ota_partition),
+                      "%s", next_ota->label);
     }
 
     esp_efuse_mac_get_default(out_info->mac);

@@ -172,14 +172,19 @@ void test_nvs_defaults_and_validation(void) {
     TEST_ASSERT_FALSE(validateConfig(bad).ok);
     TEST_ASSERT_EQUAL_STRING("wifi_pass", validateConfig(bad).failed_field);
 
-    // Per-category rumble toggles
+    // Per-category rumble toggles & compile-time -DR2MOTE_ENABLE_RUMBLE=0/1 gate
     R2MoteConfig rmb = lite_cfg;
+#if defined(R2MOTE_ENABLE_RUMBLE) && (R2MOTE_ENABLE_RUMBLE == 0)
+    TEST_ASSERT_FALSE(rmb.isCategoryRumbleEnabled(RumbleCategory::RfFailsafe));
+    TEST_ASSERT_FALSE(rmb.isCategoryRumbleEnabled(RumbleCategory::DroidAlarm));
+#else
     TEST_ASSERT_TRUE(rmb.isCategoryRumbleEnabled(RumbleCategory::RfFailsafe));
     rmb.rmb_failsafe = 0;
     TEST_ASSERT_FALSE(rmb.isCategoryRumbleEnabled(RumbleCategory::RfFailsafe));
     TEST_ASSERT_TRUE(rmb.isCategoryRumbleEnabled(RumbleCategory::DroidAlarm));
     rmb.rumble_en = 0;
     TEST_ASSERT_FALSE(rmb.isCategoryRumbleEnabled(RumbleCategory::DroidAlarm));
+#endif
 
     // MAC parse/format roundtrip
     uint8_t mac[6] = {};

@@ -266,10 +266,10 @@ struct FirmwareInfoSnapshot {
     BoardRole role = activeCompiledRole();
     uint8_t flash_mb = 4;
     char fw_version[16] = "0.1.0";
-    char running_partition[16] = "app0";
+    char running_partition[17] = "app0";
     uint32_t running_partition_addr = 0x10000;
     uint32_t running_partition_size = 0x1E0000;
-    char next_ota_partition[16] = "app1";
+    char next_ota_partition[17] = "app1";
     uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
     uint32_t sentinel_magic = 0;
     OperatingMode mode = OperatingMode::Normal;
