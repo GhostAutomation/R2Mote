@@ -1,0 +1,12 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# Stage 1 Primary 4 MB Flash Layout (ADR 0003):
+#   nvs     = 20 KB  @ 0x009000 (synthesized by web-flasher on Clean Install; preserved on Update)
+#   otadata = 8 KB   @ 0x00E000 (dual-OTA active/pending-verify state)
+#   app0    = 1920 KB @ 0x010000 (1,966,080 bytes)
+#   app1    = 1920 KB @ 0x1F0000 (1,966,080 bytes)
+#   spiffs  = 128 KB @ 0x3D0000 (mounted via joltwallet/littlefs at /lfs)
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xE000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x1E0000,
+app1,     app,  ota_1,   0x1F0000, 0x1E0000,
+spiffs,   data, spiffs,  0x3D0000, 0x20000,
