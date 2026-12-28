@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PLATFORMIO_CORE_DIR: ${{ runner.temp }}/.platformio
       IDF_COMPONENT_MANAGER: "1"
 
     steps:
@@ -42,14 +41,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ${{ env.PLATFORMIO_CORE_DIR }}/packages
-            ${{ env.PLATFORMIO_CORE_DIR }}/platforms
-            ${{ env.PLATFORMIO_CORE_DIR }}/.cache
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            ~/.platformio/.cache
             firmware/managed_components
             firmware/components/vendor
-          key: pio-espidf-${{ runner.os }}-v2-${{ hashFiles('firmware/platformio.ini', 'firmware/src/idf_component.yml', 'firmware/scripts/setup_bluepad32.py', 'firmware/patches/**') }}
+          key: pio-espidf-${{ runner.os }}-v3-${{ hashFiles('firmware/platformio.ini', 'firmware/src/idf_component.yml', 'firmware/scripts/setup_bluepad32.py', 'firmware/patches/**') }}
           restore-keys: |
-            pio-espidf-${{ runner.os }}-v2-
+            pio-espidf-${{ runner.os }}-v3-
 
       - name: Install PlatformIO Core
         run: |
