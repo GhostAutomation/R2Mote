@@ -1,0 +1,86 @@
+name: Firmware CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "fix/**"
+    paths:
+      - "firmware/**"
+      - ".github/workflows/firmware-ci.yml"
+  pull_request:
+    paths:
+      - "firmware/**"
+      - ".github/workflows/firmware-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-tests-and-esp32-matrix:
+    name: Native Tests & 4-Target ESP-IDF Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLATFORMIO_CORE_DIR: ${{ runner.temp }}/.platformio
+      IDF_COMPONENT_MANAGER: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Cache PlatformIO toolchains, ESP-IDF packages, & Patched Bluepad32/BTstack
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.PLATFORMIO_CORE_DIR }}/packages
+            ${{ env.PLATFORMIO_CORE_DIR }}/platforms
+            ${{ env.PLATFORMIO_CORE_DIR }}/.cache
+            firmware/managed_components
+            firmware/components/vendor
+          key: pio-espidf-${{ runner.os }}-v2-${{ hashFiles('firmware/platformio.ini', 'firmware/src/idf_component.yml', 'firmware/scripts/setup_bluepad32.py', 'firmware/patches/**') }}
+          restore-keys: |
+            pio-espidf-${{ runner.os }}-v2-
+
+      - name: Install PlatformIO Core
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "platformio>=6.1.16"
+
+      - name: Verify & Provision Patched Bluepad32 + BTstack (R2Mote Lite)
+        working-directory: firmware
+        run: |
+          python3 scripts/setup_bluepad32.py --self-test
+          python3 scripts/setup_bluepad32.py
+
+      - name: Run Host Native Unit Tests (pio test -e native)
+        working-directory: firmware
+        run: pio test -e native -v
+
+      - name: Build All 4 ESP32 Firmware Targets (lite-4mb, lite-8mb, rx-4mb, rx-8mb)
+        working-directory: firmware
+        run: |
+          pio run -e lite-4mb
+          pio run -e lite-8mb
+          pio run -e rx-4mb
+          pio run -e rx-8mb
+
+      - name: Verify Binary Sizes, 0xBEEFCAFE Sentinels @ 0x120, & Zero RX Bluetooth Symbols
+        run: python3 firmware/scripts/verify_ci_artifacts.py
+
+      - name: Upload 4-Target Firmware Artifacts (bootloader, partitions, firmware)
+        uses: actions/upload-artifact@v4
+        with:
+          name: r2mote-firmware-artifacts
+          path: firmware/.pio/release_artifacts/**
+          if-no-files-found: error
+          retention-days: 14
