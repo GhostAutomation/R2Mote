@@ -261,6 +261,7 @@ struct SystemHealthState {
     uint32_t maintenance_idle_remaining_ms = 0;
     uint32_t uptime_ms = 0;
     GamepadState gamepad{};
+    DroidTelemetryState telemetry{};
 };
 
 struct FirmwareInfoSnapshot {

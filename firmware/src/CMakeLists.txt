@@ -6,6 +6,8 @@ set(r2mote_srcs
     "core/r2mote_adc_math.cpp"
     "core/r2mote_protocol.cpp"
     "core/r2mote_crsf_frames.cpp"
+    "core/r2mote_crsf_link.cpp"
+    "core/r2mote_rumble.cpp"
     "core/r2mote_gamepad.cpp"
     "hal/hal_nvs.cpp"
     "hal/hal_storage.cpp"

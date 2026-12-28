@@ -652,10 +652,15 @@ size_t serializeStatusJson(const SystemHealthState& st,
     }
 
     const uint16_t vbat_mv = (st.role == BoardRole::Lite) ? st.power_rail_mv : 0;
-    const uint16_t rx_vin_mv = (st.role == BoardRole::Rx) ? st.power_rail_mv : 0;
+    const uint16_t rx_vin_mv =
+        (st.role == BoardRole::Rx) ? st.power_rail_mv : st.telemetry.rx_vin_mv;
     const uint32_t gp_age_ms = st.gamepad.connected
                                    ? static_cast<uint32_t>(st.uptime_ms - st.gamepad.last_packet_ms)
                                    : 0u;
+    const uint32_t telem_age_ms =
+        (st.telemetry.last_update_ms != 0u && st.uptime_ms >= st.telemetry.last_update_ms)
+            ? static_cast<uint32_t>(st.uptime_ms - st.telemetry.last_update_ms)
+            : 0u;
 
     appendFmt(out, cap, &pos,
               ",\"role\":\"%s\",\"mode\":\"%s\",\"self_test_passed\":%s"
@@ -670,7 +675,15 @@ size_t serializeStatusJson(const SystemHealthState& st,
               ",\"maintenance_idle_remaining_ms\":%u,\"uptime_ms\":%u"
               ",\"gamepad\":{\"connected\":%s,\"armed\":%s,\"transport\":\"%s\""
               ",\"lx\":%d,\"ly\":%d,\"rx\":%d,\"ry\":%d"
-              ",\"lt\":%u,\"rt\":%u,\"buttons\":%u,\"battery_pct\":%u,\"age_ms\":%u}}",
+              ",\"lt\":%u,\"rt\":%u,\"buttons\":%u,\"battery_pct\":%u,\"age_ms\":%u}"
+              ",\"telemetry\":{\"online_boards_mask\":%u,\"status_flags\":%u"
+              ",\"proto_ver\":%u,\"frame_seq\":%u,\"rx_vin_mv\":%u"
+              ",\"battery_left\":{\"present\":%s,\"level\":%u,\"pct\":%u,\"mv\":%u}"
+              ",\"battery_right\":{\"present\":%s,\"level\":%u,\"pct\":%u,\"mv\":%u}"
+              ",\"battery_dome\":{\"present\":%s,\"level\":%u,\"pct\":%u,\"mv\":%u}"
+              ",\"active_effect_id\":%u,\"fx_seq\":%u,\"rumble_cmd\":%u,\"rumble_seq\":%u"
+              ",\"sound_playing\":%s,\"sound_seq\":%u,\"sound_bank\":%u,\"sound_track\":%u"
+              ",\"custom_0\":%u,\"custom_1\":%u,\"flight_mode_label\":",
               roleSentinelName(st.role),
               operatingModeString(st.mode),
               st.self_test_passed ? "true" : "false",
@@ -708,7 +721,36 @@ size_t serializeStatusJson(const SystemHealthState& st,
               static_cast<unsigned>(st.gamepad.rt),
               static_cast<unsigned>(st.gamepad.buttons),
               static_cast<unsigned>(st.gamepad.battery_pct),
-              static_cast<unsigned>(gp_age_ms));
+              static_cast<unsigned>(gp_age_ms),
+              static_cast<unsigned>(st.telemetry.online_boards_mask),
+              static_cast<unsigned>(st.telemetry.status_flags),
+              static_cast<unsigned>(st.telemetry.proto_ver),
+              static_cast<unsigned>(st.telemetry.frame_seq),
+              static_cast<unsigned>(rx_vin_mv),
+              st.telemetry.battery_left.present ? "true" : "false",
+              static_cast<unsigned>(st.telemetry.battery_left.level),
+              static_cast<unsigned>(st.telemetry.battery_left.pct),
+              static_cast<unsigned>(st.telemetry.battery_left.millivolts),
+              st.telemetry.battery_right.present ? "true" : "false",
+              static_cast<unsigned>(st.telemetry.battery_right.level),
+              static_cast<unsigned>(st.telemetry.battery_right.pct),
+              static_cast<unsigned>(st.telemetry.battery_right.millivolts),
+              st.telemetry.battery_dome.present ? "true" : "false",
+              static_cast<unsigned>(st.telemetry.battery_dome.level),
+              static_cast<unsigned>(st.telemetry.battery_dome.pct),
+              static_cast<unsigned>(st.telemetry.battery_dome.millivolts),
+              static_cast<unsigned>(st.telemetry.active_effect_id),
+              static_cast<unsigned>(st.telemetry.fx_seq),
+              static_cast<unsigned>(static_cast<uint8_t>(st.telemetry.rumble_cmd)),
+              static_cast<unsigned>(st.telemetry.rumble_seq),
+              st.telemetry.sound_playing ? "true" : "false",
+              static_cast<unsigned>(st.telemetry.sound_seq),
+              static_cast<unsigned>(st.telemetry.sound_bank),
+              static_cast<unsigned>(st.telemetry.sound_track),
+              static_cast<unsigned>(st.telemetry.custom_0),
+              static_cast<unsigned>(st.telemetry.custom_1));
+    appendJsonEscapedString(out, cap, &pos, st.telemetry.flight_mode_label);
+    appendFmt(out, cap, &pos, ",\"age_ms\":%u}}", static_cast<unsigned>(telem_age_ms));
     return pos;
 }
 

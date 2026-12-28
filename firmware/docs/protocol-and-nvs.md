@@ -1,6 +1,6 @@
-# R2Mote Firmware Contract: Partition Layout, `r2mote` NVS Schema, Binary Sentinel, WebSerial, & Maintenance HTTP API
+# R2Mote Firmware Contract: Partition Layout, `r2mote` NVS Schema, Binary Sentinel, CRSF Link, WebSerial, & Maintenance HTTP API
 
-Authoritative contract between `firmware/` (**Issues #13 & #14**) and **R2Mote Web Flasher** (`web-flasher/`, **Issue #17**), grounded in [ADR 0002](../../docs/adr/0002-r2mote-lite-esp32-optional-max3421e-and-dual-1s-power.md), [ADR 0003](../../docs/adr/0003-static-web-flasher-nvs-split-and-button-ota-workflow.md), and [ADR 0007](../../docs/adr/0007-stage1-carrier-board-pinout-power-bom-and-pcb-layout.md).
+Authoritative contract between `firmware/` (**Issues #13, #14, & #15**), **R2Mote RX** CAN/OSD (**Issue #16**), and **R2Mote Web Flasher** (`web-flasher/`, **Issue #17**), grounded in [ADR 0001](../../docs/adr/0001-24ghz-stock-elrs-v4-full-res-and-crsf-telemetry.md), [ADR 0002](../../docs/adr/0002-r2mote-lite-esp32-optional-max3421e-and-dual-1s-power.md), [ADR 0003](../../docs/adr/0003-static-web-flasher-nvs-split-and-button-ota-workflow.md), [ADR 0005](../../docs/adr/0005-crsf-0x80-droid-telemetry-schema-lookup-and-osd-editor.md), and [ADR 0007](../../docs/adr/0007-stage1-carrier-board-pinout-power-bom-and-pcb-layout.md).
 
 ---
 
@@ -82,7 +82,7 @@ Streaming `POST /update` validates bytes `0x000..0x15F` (`352` bytes) on the fly
 
 ## 4. Framed WebSerial Protocol (`UART0`, `115,200` 8N1)
 
-- **Line Framing**:
+- **Line Framing** (`kWebSerialMaxLineLen = 2048` bytes):
   - **Host -> Device**: `R2MOTE:<json_object>\n` or `R2MOTE:<json_object>@<XX>\n`
   - **Device -> Host**: `R2MOTE:<json_object>@<XX>\r\n`
   - `<XX>` is 2 uppercase hex digits of **CRC-8/DVB-S2** (`poly = 0xD5`, `init = 0x00`, identical to CRSF CRC8) computed over the exact `<json_object>` UTF-8 bytes.
@@ -90,8 +90,8 @@ Streaming `POST /update` validates bytes `0x000..0x15F` (`352` bytes) on the fly
 - **Supported Commands (`"cmd"`, optional integer `"id"` echoed in response, `< 100 ms` latency)**:
   - `{"cmd":"GET_INFO","id":1}` -> role, flash MB, `fw_version`, active/next OTA partition, MAC, mDNS hostname, sentinel magic, operating mode, uptime.
   - `{"cmd":"GET_CONFIG","id":2}` -> `{"ok":true,"cmd":"GET_CONFIG","id":2,"config":{...all 26 keys...}}`.
-  - `{"cmd":"SET_CONFIG","id":3,"config":{...partial or full patch...}}` -> validates all fields, commits to NVS (`0x9000`), and applies `deadzone_pct`, `axis_inv_mask`, `lock_enabled`, and `paired_mac` live on **R2Mote Lite** without rebooting.
-  - `{"cmd":"GET_STATUS","id":4}` -> live `adc_pwr_mv` (`vbat_mv` + `vbat_pct` on Lite, `rx_vin_mv` on RX), button states, heap free/min, LittleFS usage, OTA rollback status, link/failsafe/pairing flags, plus live `"gamepad"` telemetry object:
+  - `{"cmd":"SET_CONFIG","id":3,"config":{...partial or full patch...}}` -> validates all fields, commits to NVS (`0x9000`), and applies `deadzone_pct`, `axis_inv_mask`, `lock_enabled`, `paired_mac`, per-category **Controller Rumble** toggles, `fs_timeout_ms`, and ELRS `telem_ratio` / `tx_pwr_mw` live without rebooting.
+  - `{"cmd":"GET_STATUS","id":4}` -> live `adc_pwr_mv` (`vbat_mv` + `vbat_pct` on Lite, `rx_vin_mv` on RX or from droid telemetry), `rf_linked`, `rf_lq_pct`, `rf_rssi_dbm`, button states, heap free/min, LittleFS usage, OTA rollback status, link/failsafe/pairing flags, plus live `"gamepad"` and `"telemetry"` objects:
     ```json
     "gamepad": {
       "connected": true,
@@ -106,13 +106,35 @@ Streaming `POST /update` validates bytes `0x000..0x15F` (`352` bytes) on the fly
       "buttons": 0,
       "battery_pct": 85,
       "age_ms": 8
+    },
+    "telemetry": {
+      "online_boards_mask": 27,
+      "status_flags": 1,
+      "proto_ver": 1,
+      "frame_seq": 3,
+      "rx_vin_mv": 25200,
+      "battery_left": { "present": true, "level": 2, "pct": 85, "mv": 25100 },
+      "battery_right": { "present": true, "level": 2, "pct": 84, "mv": 25050 },
+      "battery_dome": { "present": false, "level": 3, "pct": 127, "mv": 0 },
+      "active_effect_id": 8,
+      "fx_seq": 4,
+      "rumble_cmd": 0,
+      "rumble_seq": 2,
+      "sound_playing": true,
+      "sound_seq": 12,
+      "sound_bank": 2,
+      "sound_track": 42,
+      "custom_0": 0,
+      "custom_1": 0,
+      "flight_mode_label": "ARMED FX#8",
+      "age_ms": 45
     }
     ```
-    where `transport` is `"none"`, `"ble"`, `"bt_classic"`, or `"usb"`, sticks are normalized to `-32767..+32767`, triggers to `0..1023`, `buttons` to the 16-bit `R2Btn` bitmask, and `battery_pct` to `0..100` (`255` = unknown before first battery report).
+    where `gamepad.transport` is `"none"` (e.g. CRSF-reconstructed on RX or disconnected), `"ble"`, `"bt_classic"`, or `"usb"`, sticks are normalized to `-32767..+32767`, triggers to `0..1023`, `buttons` to the 16-bit `R2Btn` bitmask, and `battery_pct` to `0..100` (`255` = unknown). Inside `"telemetry"`, battery `level` is `0` (`Low`), `1` (`Med`), `2` (`High`), or `3` (`Unknown`), `pct` is `0..100` (`127` = unknown), `mv` is `0` when unmeasured, and `rumble_cmd` is `0` (`None`), `1` (`ShortTick`), `2` (`DoubleTap`), `3` (`Warning`), or `4` (`Critical`).
   - `{"cmd":"TEST_RUMBLE","weak":180,"strong":180,"duration_ms":200}` -> *(disarmed **R2Mote Lite** only; defaults: `weak=180`, `strong=180`, `duration_ms=200`, valid `duration_ms` `1..2000`)* posts a one-shot haptic vibration test onto `CPU0`'s Bluepad32 run loop so **R2Mote Web Flasher** (`#17`) can test controller rumble live over USB.
   - `{"cmd":"ENTER_MAINTENANCE","id":5}` -> *(disarmed only)* writes `RTC_NOINIT_ATTR` Maintenance Mode token and triggers `< 300 ms` `esp_restart()`.
-  - `{"cmd":"ENTER_ELRS_PASSTHROUGH","id":6}` -> *(disarmed only)* locks RX outputs in Failsafe, switches `UART0` to `420,000` baud, sends CRSF `'b','l'` bootloader command on `UART1`, and bridges `UART0 <-> UART1`.
-  - `{"cmd":"TRIGGER_ELRS_WIFI","id":7}` -> *(disarmed only)* sends CRSF `0x2D` `PARAMETER_WRITE` to `0xEE` to start ELRS `Internal RX_AS_TX` Wi-Fi update portal.
+  - `{"cmd":"ENTER_ELRS_PASSTHROUGH","id":6}` -> *(disarmed only)* pauses the `333 Hz` CRSF task, locks RX outputs in Failsafe, switches `UART0` to `420,000` baud, sends CRSF `'b','l'` bootloader command on `UART1`, and bridges `UART0 <-> UART1`.
+  - `{"cmd":"TRIGGER_ELRS_WIFI","id":7}` -> *(disarmed only)* sends CRSF `0x2D` `PARAMETER_WRITE` to `0xEE` using the dynamically discovered `Enable WiFi` command field index (falling back to `0x0E`) to start the ELRS `Internal RX_AS_TX` Wi-Fi update portal.
   - `{"cmd":"REBOOT","id":8}` -> *(disarmed only unless `"force":true`)* clears RTC token and calls `esp_restart()`.
 
 ---
@@ -126,9 +148,9 @@ Streaming `POST /update` validates bytes `0x000..0x15F` (`352` bytes) on the fly
   - `GET /api/info` — Same JSON payload as `GET_INFO`
   - `GET /api/config` — Same JSON payload as `GET_CONFIG`
   - `POST /api/config` — Accepts JSON patch (`{...}` or `{"config":{...}}`), validates, commits to NVS in `< 100 ms`
-  - `GET /api/status` — Same JSON payload as `GET_STATUS` (including `maintenance_idle_remaining_ms` and `"gamepad"`)
+  - `GET /api/status` — Same JSON payload as `GET_STATUS` (including `maintenance_idle_remaining_ms`, `"gamepad"`, and `"telemetry"`)
   - `POST /api/rumble/test` — Accepts optional JSON `{"weak":180,"strong":180,"duration_ms":200}` (or empty body) on **R2Mote Lite** and reports `{"ok":true,"weak":...,"strong":...,"duration_ms":...,"triggered":false,"gamepad_connected":false,"mode":"maintenance"}` (live wireless rumble testing runs over WebSerial in Normal Mode where `BTDM` is active)
-  - `POST /api/elrs/wifi` — Triggers CRSF `0x2D` `PARAMETER_WRITE` ELRS TX Wi-Fi mode
+  - `POST /api/elrs/wifi` — Triggers CRSF `0x2D` `PARAMETER_WRITE` ELRS TX Wi-Fi mode using discovered `Enable WiFi` parameter ID (or `0x0E` fallback)
   - `POST /api/reboot` — Clean exit back to Normal Mode
   - `POST /update` — Raw binary streaming OTA upload (`application/octet-stream`), verifying `0xBEEFCAFE` + board role at `0x120` before writing to the inactive OTA slot
 - **Auto-Exit**: Reboots cleanly into Normal Mode after `300,000 ms` (`5 minutes`) with zero HTTP activity, on `POST /api/reboot`, or on a short press of `BIND / WIFI` (`GPIO35`).
