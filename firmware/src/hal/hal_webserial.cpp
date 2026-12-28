@@ -4,6 +4,8 @@
 
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "hal/hal_can_rx.h"
+#include "hal/hal_display.h"
 #include "hal/hal_elrs_uart.h"
 #include "hal/hal_gamepad_lite.h"
 #include "hal/hal_nvs.h"
@@ -46,9 +48,11 @@ void processCompletedLine(const char* line, const SystemHealthState& current_sta
             }
             return;
         }
-        // Apply deadzone, axis inversion, Convention Lock, rumble toggles, & ELRS params live
+        // Apply deadzone, axis inversion, Convention Lock, rumble toggles, ELRS, CAN, & OSD live
         notifyGamepadConfigUpdated(res.updated_config);
         notifyElrsConfigUpdated(res.updated_config);
+        notifyRxCanConfigUpdated(res.updated_config);
+        notifyDisplayConfigUpdated(res.updated_config);
     }
 
     if (res.ok && res.action == ProtocolAction::TriggerElrsWifi) {

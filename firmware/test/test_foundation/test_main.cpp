@@ -54,8 +54,10 @@ static int g_tests_failed = 0;
 #include "r2mote_gamepad.h"
 #include "r2mote_led.h"
 #include "r2mote_nvs.h"
+#include "r2mote_osd.h"
 #include "r2mote_protocol.h"
 #include "r2mote_rumble.h"
+#include "r2mote_rx_bridge.h"
 #include "r2mote_sentinel.h"
 #include "r2mote_types.h"
 
@@ -1754,6 +1756,614 @@ void test_crsf_link_engine_end_to_end_and_status_telemetry_json(void) {
     TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"flight_mode_label\":\"ARMED FX#8\",\"age_ms\":45}"));
 }
 
+void test_rx_c2b5_button_mapping_and_analog_wire_codecs(void) {
+    // 1. Verify every single physical button bit against GhostAutomation/C2B5 CanProtocol.h
+    //    c2b5::proto::ControllerButton enum (bits 0..15):
+    TEST_ASSERT_EQUAL_UINT16(1u << 0,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::DpadUp)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 1,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::DpadDown)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 2,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::DpadLeft)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 3,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::DpadRight)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 4,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::A)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 5,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::B)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 6,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::X)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 7,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::Y)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 8,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::LB)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 9,  mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::RB)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 10, mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::L3)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 11, mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::R3)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 12, mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::AuxShare)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 13, mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::Menu)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 14, mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::View)));
+    TEST_ASSERT_EQUAL_UINT16(1u << 15, mapR2BtnMaskToC2B5CanMask(static_cast<uint16_t>(R2Btn::Guide)));
+
+    // 2. Exhaustive 65,536-combination bijection check across all uint16_t button masks
+    for (uint32_t m = 0u; m <= 0xFFFFu; ++m) {
+        const uint16_t r2 = static_cast<uint16_t>(m);
+        const uint16_t can = mapR2BtnMaskToC2B5CanMask(r2);
+        const uint16_t back = mapC2B5CanMaskToR2BtnMask(can);
+        TEST_ASSERT_EQUAL_UINT16(r2, back);
+        TEST_ASSERT_EQUAL(__builtin_popcount(r2), __builtin_popcount(can));
+    }
+
+    // 3. Stick 0..255 scaling: neutral 0 MUST encode to 127u -> exact 0.0f in CanProtocol.h
+    TEST_ASSERT_EQUAL_UINT8(0u, encodeStickAxisToC2B5Byte(-32767));
+    TEST_ASSERT_EQUAL_UINT8(0u, encodeStickAxisToC2B5Byte(-32768));
+    TEST_ASSERT_EQUAL_UINT8(127u, encodeStickAxisToC2B5Byte(0));
+    TEST_ASSERT_EQUAL_UINT8(255u, encodeStickAxisToC2B5Byte(32767));
+    TEST_ASSERT_TRUE(decodeC2B5ByteToStickFloat(encodeStickAxisToC2B5Byte(0)) == 0.0f);
+    TEST_ASSERT_TRUE(decodeC2B5ByteToStickFloat(0u) == -1.0f);
+    TEST_ASSERT_TRUE(decodeC2B5ByteToStickFloat(255u) == 1.0f);
+
+    uint8_t prev_stick_b = 0u;
+    for (int32_t a = -32767; a <= 32767; a += 64) {
+        const uint8_t b = encodeStickAxisToC2B5Byte(static_cast<int16_t>(a));
+        TEST_ASSERT_TRUE(b >= prev_stick_b);
+        prev_stick_b = b;
+
+        // Verify agreement with C2B5 CanProtocol.h controllerStickToByte((a / 32767.0f + 1.0f) * 127.5f)
+        const float norm = static_cast<float>(a) / 32767.0f;
+        const uint8_t ref = static_cast<uint8_t>((norm + 1.0f) * 127.5f);
+        TEST_ASSERT_TRUE(b == ref || (b + 1u == ref) || (ref + 1u == b));
+    }
+
+    // 4. Trigger 0..1023 -> 0..255 scaling
+    TEST_ASSERT_EQUAL_UINT8(0u, encodeTriggerToC2B5Byte(0u));
+    TEST_ASSERT_EQUAL_UINT8(255u, encodeTriggerToC2B5Byte(1023u));
+    TEST_ASSERT_EQUAL_UINT8(255u, encodeTriggerToC2B5Byte(2000u));
+
+    // 5. 6-byte 0x100 (ControllerState) & 6-byte 0x101 (ControllerAnalog) wire payloads
+    const uint16_t held = static_cast<uint16_t>(R2Btn::A | R2Btn::DpadUp | R2Btn::Xbox);
+    const uint16_t clicked = static_cast<uint16_t>(R2Btn::Menu | R2Btn::View | R2Btn::AuxShare);
+    const Can20AFrame f100 = buildC2B5ControllerStateFrame(
+        held, clicked, /*pad_battery_pct=*/83u, /*connected=*/true, /*failsafe=*/false, /*rf_lq_pct=*/98u);
+    TEST_ASSERT_EQUAL_UINT16(0x100u, f100.id);
+    TEST_ASSERT_EQUAL_UINT8(6u, f100.dlc);
+
+    const uint16_t dec_held = static_cast<uint16_t>(f100.data[0] | (uint16_t(f100.data[1]) << 8u));
+    const uint16_t dec_clicked = static_cast<uint16_t>(f100.data[2] | (uint16_t(f100.data[3]) << 8u));
+    TEST_ASSERT_EQUAL_UINT16(C2B5CanBtn::A | C2B5CanBtn::DpadUp | C2B5CanBtn::Xbox, dec_held);
+    TEST_ASSERT_EQUAL_UINT16(C2B5CanBtn::Menu | C2B5CanBtn::View | C2B5CanBtn::Share, dec_clicked);
+    TEST_ASSERT_EQUAL_UINT8(83u, f100.data[4]);
+    // linkFlags: connected=1 (bit0), failsafe=0 (bit1), lq_half=49 (98/2) in bits[7:2]
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>((49u << 2u) | 0x01u), f100.data[5]);
+
+    const Can20AFrame f101 = buildC2B5ControllerAnalogFrame(0, 0, 0, 0, 0u, 1023u);
+    TEST_ASSERT_EQUAL_UINT16(0x101u, f101.id);
+    TEST_ASSERT_EQUAL_UINT8(6u, f101.dlc);
+    TEST_ASSERT_EQUAL_UINT8(127u, f101.data[0]);
+    TEST_ASSERT_EQUAL_UINT8(127u, f101.data[1]);
+    TEST_ASSERT_EQUAL_UINT8(127u, f101.data[2]);
+    TEST_ASSERT_EQUAL_UINT8(127u, f101.data[3]);
+    TEST_ASSERT_EQUAL_UINT8(0u, f101.data[4]);
+    TEST_ASSERT_EQUAL_UINT8(255u, f101.data[5]);
+}
+
+void test_rx_can_announce_continuous_50hz_100hz_and_button_edge_flush(void) {
+    struct CanBusCapture {
+        std::vector<Can20AFrame> tx;
+    } bus;
+
+    auto tx_cb = +[](const Can20AFrame& f, void* ctx) -> bool {
+        static_cast<CanBusCapture*>(ctx)->tx.push_back(f);
+        return true;
+    };
+
+    R2MoteConfig cfg = R2MoteConfig::defaultsForRole(BoardRole::Rx);
+    TEST_ASSERT_EQUAL_UINT8(50u, cfg.can_rate_hz);
+
+    RxCanBridgeEngine bridge;
+    bridge.init(cfg, 100u);
+
+    CrsfRxControlSnapshot snap{};
+    snap.failsafe_active = false;
+    snap.rf_linked = true;
+    snap.rf_lq_pct = 100u;
+    snap.rc_frames_received = 1u;
+    snap.gamepad.connected = true;
+    snap.gamepad.armed = true;
+    snap.gamepad.battery_pct = 91u;
+    snap.gamepad.last_packet_ms = 100u;
+
+    // 1. First tick at t=100 ms: emits 0x010 [0x04, 0x01] boot announce + initial 0x100 + 0x101!
+    bridge.tick(100u, snap, tx_cb, &bus);
+    TEST_ASSERT_EQUAL(3u, bus.tx.size());
+    TEST_ASSERT_EQUAL_UINT16(0x010u, bus.tx[0].id);
+    TEST_ASSERT_EQUAL_UINT8(2u, bus.tx[0].dlc);
+    TEST_ASSERT_EQUAL_UINT8(4u, bus.tx[0].data[0]);  // BoardId::R2MoteRx = 4
+    TEST_ASSERT_EQUAL_UINT8(1u, bus.tx[0].data[1]);  // BoardStatus::Ok = 1
+    TEST_ASSERT_EQUAL_UINT16(0x100u, bus.tx[1].id);
+    TEST_ASSERT_EQUAL_UINT16(0x101u, bus.tx[2].id);
+
+    // 2. 0x011 BoardCheck handling: empty broadcast (dlc=0) and targeted id=4 trigger 0x010,
+    //    whereas targeted id=1 and RTR frames are ignored!
+    bus.tx.clear();
+    Can20AFrame check_other{};
+    check_other.id = 0x011u;
+    check_other.dlc = 1u;
+    check_other.data[0] = 1u;  // FrontPanel, not R2MoteRx
+    bridge.onCanFrameReceived(check_other, 104u);
+    snap.gamepad.last_packet_ms = 104u;
+    bridge.tick(104u, snap, tx_cb, &bus);
+    TEST_ASSERT_EQUAL(0u, bus.tx.size());
+
+    Can20AFrame check_bcast{};
+    check_bcast.id = 0x011u;
+    check_bcast.dlc = 0u;
+    bridge.onCanFrameReceived(check_bcast, 106u);
+    snap.gamepad.last_packet_ms = 106u;
+    bridge.tick(106u, snap, tx_cb, &bus);
+    TEST_ASSERT_EQUAL(1u, bus.tx.size());
+    TEST_ASSERT_EQUAL_UINT16(0x010u, bus.tx[0].id);
+
+    bus.tx.clear();
+    Can20AFrame check_self{};
+    check_self.id = 0x011u;
+    check_self.dlc = 1u;
+    check_self.data[0] = 4u;
+    bridge.onCanFrameReceived(check_self, 108u);
+    snap.gamepad.last_packet_ms = 108u;
+    bridge.tick(108u, snap, tx_cb, &bus);
+    TEST_ASSERT_EQUAL(1u, bus.tx.size());
+    TEST_ASSERT_EQUAL_UINT16(0x010u, bus.tx[0].id);
+
+    // 3. Continuous 50 Hz (20 ms) periodic broadcast while untouched at neutral!
+    bus.tx.clear();
+    uint32_t state_count = 0u;
+    for (uint32_t t = 110u; t <= 500u; t += 2u) {
+        snap.gamepad.last_packet_ms = t;
+        bridge.tick(t, snap, tx_cb, &bus);
+    }
+    for (const auto& f : bus.tx) {
+        if (f.id == 0x100u) {
+            ++state_count;
+            TEST_ASSERT_EQUAL_UINT8(0u, f.data[2]);  // clickedLo == 0 while untouched
+            TEST_ASSERT_EQUAL_UINT8(0u, f.data[3]);  // clickedHi == 0 while untouched
+        } else if (f.id == 0x101u) {
+            TEST_ASSERT_EQUAL_UINT8(127u, f.data[0]);
+            TEST_ASSERT_EQUAL_UINT8(127u, f.data[1]);
+            TEST_ASSERT_EQUAL_UINT8(127u, f.data[2]);
+            TEST_ASSERT_EQUAL_UINT8(127u, f.data[3]);
+        }
+    }
+    // From t=100 ms baseline through t=500 ms at 20 ms period -> 20 periodic emissions!
+    TEST_ASSERT_EQUAL_UINT32(20u, state_count);
+    TEST_ASSERT_TRUE(bridge.motionUnlocked());
+
+    // 4. Immediate rising-edge button click flush (at +6 ms mid-period) & one-shot clear!
+    bus.tx.clear();
+    snap.gamepad.buttons = static_cast<uint16_t>(R2Btn::Menu);
+    snap.gamepad.clicked_buttons = static_cast<uint16_t>(R2Btn::Menu);
+    snap.gamepad.last_packet_ms = 506u;
+    bridge.tick(506u, snap, tx_cb, &bus);
+    TEST_ASSERT_EQUAL(2u, bus.tx.size());  // Immediate 0x100 + 0x101 at t=506 ms!
+    const uint16_t click_506 = static_cast<uint16_t>(bus.tx[0].data[2] | (uint16_t(bus.tx[0].data[3]) << 8u));
+    TEST_ASSERT_EQUAL_UINT16(C2B5CanBtn::Menu, click_506);
+
+    // Next periodic frame while Menu stays held MUST have clicked == 0!
+    bus.tx.clear();
+    snap.gamepad.clicked_buttons = 0u;
+    snap.gamepad.last_packet_ms = 526u;
+    bridge.tick(526u, snap, tx_cb, &bus);
+    TEST_ASSERT_EQUAL(2u, bus.tx.size());
+    const uint16_t held_526 = static_cast<uint16_t>(bus.tx[0].data[0] | (uint16_t(bus.tx[0].data[1]) << 8u));
+    const uint16_t click_526 = static_cast<uint16_t>(bus.tx[0].data[2] | (uint16_t(bus.tx[0].data[3]) << 8u));
+    TEST_ASSERT_EQUAL_UINT16(C2B5CanBtn::Menu, held_526);
+    TEST_ASSERT_EQUAL_UINT16(0u, click_526);
+
+    // 5. Switch to 100 Hz (10 ms) in NVS live
+    cfg.can_rate_hz = 100u;
+    bridge.applyConfig(cfg, 526u);
+    bus.tx.clear();
+    state_count = 0u;
+    for (uint32_t t = 528u; t <= 626u; t += 2u) {
+        snap.gamepad.last_packet_ms = t;
+        bridge.tick(t, snap, tx_cb, &bus);
+    }
+    for (const auto& f : bus.tx) {
+        if (f.id == 0x100u) ++state_count;
+    }
+    TEST_ASSERT_EQUAL_UINT32(10u, state_count);  // 100 ms / 10 ms = 10 periodic frames
+}
+
+void test_rx_hop2_failsafe_and_200ms_anti_lurch_recovery(void) {
+    struct LastFrames {
+        Can20AFrame f100{};
+        Can20AFrame f101{};
+    } last;
+
+    auto tx_cb = +[](const Can20AFrame& f, void* ctx) -> bool {
+        auto* dst = static_cast<LastFrames*>(ctx);
+        if (f.id == 0x100u) dst->f100 = f;
+        if (f.id == 0x101u) dst->f101 = f;
+        return true;
+    };
+
+    R2MoteConfig cfg = R2MoteConfig::defaultsForRole(BoardRole::Rx);
+    cfg.fs_timeout_ms = 250u;
+
+    RxCanBridgeEngine bridge;
+    bridge.init(cfg, 0u);
+
+    // 1. Before initial armed frame: AwaitingInitialLink -> failsafe=1, connected=0, DisarmedSearching
+    CrsfRxControlSnapshot snap{};
+    bridge.tick(10u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL(RxControlPhase::AwaitingInitialLink, bridge.phase());
+    TEST_ASSERT_TRUE(bridge.failsafeActive());
+    TEST_ASSERT_EQUAL(LedPattern::DisarmedSearching, bridge.recommendedLedPattern(false));
+    TEST_ASSERT_EQUAL_UINT8(0x02u, last.f100.data[5] & 0x03u);  // failsafe=1, connected=0
+    TEST_ASSERT_EQUAL_UINT8(127u, last.f101.data[0]);
+
+    // 2. Link connects at t=100 ms WITH right stick deflected (ry = 20000):
+    //    MUST enter AntiLurchHold and keep 0x101 at exact neutral [127, 127, 127, 127, 0, 0]!
+    snap.failsafe_active = false;
+    snap.rf_linked = true;
+    snap.rf_lq_pct = 96u;
+    snap.rc_frames_received = 1u;
+    snap.gamepad.connected = true;
+    snap.gamepad.armed = true;
+    snap.gamepad.ry = 20000;
+    snap.gamepad.last_packet_ms = 100u;
+
+    bridge.tick(100u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL(RxControlPhase::AntiLurchHold, bridge.phase());
+    TEST_ASSERT_FALSE(bridge.motionUnlocked());
+    TEST_ASSERT_EQUAL(LedPattern::LinkedArmed, bridge.recommendedLedPattern(true));
+    TEST_ASSERT_EQUAL_UINT8(0x01u, last.f100.data[5] & 0x03u);  // connected=1, failsafe=0
+    TEST_ASSERT_EQUAL_UINT8(127u, last.f101.data[3]);           // ry held at neutral 127!
+
+    // 3. Stick released to neutral at t=200 ms, held neutral until t=350 ms (150 ms < 200 ms),
+    //    then bumped again at t=360 ms -> MUST reset the 200 ms anti-lurch timer!
+    snap.gamepad.ry = 0;
+    for (uint32_t t = 200u; t <= 350u; t += 10u) {
+        snap.gamepad.last_packet_ms = t;
+        bridge.tick(t, snap, tx_cb, &last);
+        TEST_ASSERT_EQUAL(RxControlPhase::AntiLurchHold, bridge.phase());
+    }
+
+    snap.gamepad.ry = 12000;  // Deflect before 200 ms completes!
+    snap.gamepad.last_packet_ms = 360u;
+    bridge.tick(360u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL(RxControlPhase::AntiLurchHold, bridge.phase());
+    TEST_ASSERT_EQUAL_UINT8(127u, last.f101.data[3]);
+
+    // Return to neutral at t=400 ms: at t=598 ms (198 ms) still locked; at t=600 ms (200 ms) UNLOCKED!
+    snap.gamepad.ry = 0;
+    snap.gamepad.last_packet_ms = 400u;
+    bridge.tick(400u, snap, tx_cb, &last);
+    snap.gamepad.last_packet_ms = 598u;
+    bridge.tick(598u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL(RxControlPhase::AntiLurchHold, bridge.phase());
+
+    snap.gamepad.last_packet_ms = 600u;
+    bridge.tick(600u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL(RxControlPhase::ActiveDriving, bridge.phase());
+    TEST_ASSERT_TRUE(bridge.motionUnlocked());
+
+    // Now deflecting ry = 32767 outputs 255 on 0x101!
+    snap.gamepad.ry = 32767;
+    snap.gamepad.buttons = static_cast<uint16_t>(R2Btn::A);
+    snap.gamepad.last_packet_ms = 620u;
+    bridge.tick(620u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL_UINT8(255u, last.f101.data[3]);
+
+    // 4a. Immediate Hop-2 Failsafe on CRSF_CHANNELS_STATUS_ARMED == 0 (Hop-1 pad loss on Lite):
+    snap.gamepad.armed = false;
+    snap.gamepad.last_packet_ms = 625u;
+    bridge.tick(625u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL(RxControlPhase::Failsafe, bridge.phase());
+    TEST_ASSERT_TRUE(bridge.failsafeActive());
+    TEST_ASSERT_EQUAL(LedPattern::FailsafeFastBlink, bridge.recommendedLedPattern(/*rf_linked=*/false));
+    TEST_ASSERT_EQUAL_UINT8(0u, last.f100.data[0]);
+    TEST_ASSERT_EQUAL_UINT8(0u, last.f100.data[1]);
+    TEST_ASSERT_EQUAL_UINT8(0x02u, last.f100.data[5] & 0x03u);  // failsafe=1, connected=0
+    TEST_ASSERT_EQUAL_UINT8(127u, last.f101.data[3]);           // ry immediately zeroed to 127!
+
+    // Recover for 200 ms neutral -> ActiveDriving at t=840 ms
+    snap.gamepad.armed = true;
+    snap.gamepad.ry = 0;
+    snap.gamepad.last_packet_ms = 640u;
+    bridge.tick(640u, snap, tx_cb, &last);
+    snap.gamepad.last_packet_ms = 840u;
+    bridge.tick(840u, snap, tx_cb, &last);
+    TEST_ASSERT_EQUAL(RxControlPhase::ActiveDriving, bridge.phase());
+
+    // 4b. Deterministic < 250 ms packet-timeout Failsafe (ELRS RX No Pulses at t=840 ms):
+    //     At t=1089 ms (249 ms elapsed < 250 ms): still active; at t=1090 ms (250 ms): FAILSAFE!
+    bridge.tick(1089u, snap, tx_cb, &last);
+    TEST_ASSERT_FALSE(bridge.failsafeActive());
+    bridge.tick(1090u, snap, tx_cb, &last);
+    TEST_ASSERT_TRUE(bridge.failsafeActive());
+    TEST_ASSERT_EQUAL(RxControlPhase::Failsafe, bridge.phase());
+    TEST_ASSERT_EQUAL_UINT8(0x02u, last.f100.data[5] & 0x03u);
+    TEST_ASSERT_EQUAL_UINT8(127u, last.f101.data[0]);
+}
+
+void test_rx_can_telemetry_snooping_to_crsf_0x80_end_to_end(void) {
+    const R2MoteConfig rx_cfg = R2MoteConfig::defaultsForRole(BoardRole::Rx);
+    const R2MoteConfig lite_cfg = R2MoteConfig::defaultsForRole(BoardRole::Lite);
+
+    RxCanBridgeEngine bridge;
+    bridge.init(rx_cfg, 1000u);
+    bridge.setRxVinMillivolts(24800u, 1000u);
+
+    // 1. Snoop 0x010 BoardAnnounce from FrontPanel (1) & Drive (2) before Kernel 0x310 arrives
+    Can20AFrame ann_fp{0x010u, 2u, {1u, 1u}, false};
+    Can20AFrame ann_drv{0x010u, 2u, {2u, 1u}, false};
+    bridge.onCanFrameReceived(ann_fp, 1010u);
+    bridge.onCanFrameReceived(ann_drv, 1020u);
+    // Bits: FrontPanel(1) | Drive(2) | R2MoteRx(4) = 0x02 | 0x04 | 0x10 = 0x16
+    TEST_ASSERT_EQUAL_UINT16(0x0016u, bridge.telemetry().online_boards_mask);
+
+    // 2. Snoop 0x300 BatteryState: 2-byte discrete Left=High, and 5-byte extended Right=Med (62%, 24.4V)
+    Can20AFrame bat_l{0x300u, 2u, {0u, 2u}, false};
+    Can20AFrame bat_r{0x300u, 5u, {1u, 1u, 62u, static_cast<uint8_t>(24400u & 0xFFu), static_cast<uint8_t>(24400u >> 8u)}, false};
+    bridge.onCanFrameReceived(bat_l, 1030u);
+    bridge.onCanFrameReceived(bat_r, 1040u);
+    TEST_ASSERT_TRUE(bridge.telemetry().battery_left.present);
+    TEST_ASSERT_EQUAL_UINT8(2u, bridge.telemetry().battery_left.level);
+    TEST_ASSERT_EQUAL_UINT8(127u, bridge.telemetry().battery_left.pct);
+    TEST_ASSERT_TRUE(bridge.telemetry().battery_right.present);
+    TEST_ASSERT_EQUAL_UINT8(1u, bridge.telemetry().battery_right.level);
+    TEST_ASSERT_EQUAL_UINT8(62u, bridge.telemetry().battery_right.pct);
+    TEST_ASSERT_EQUAL_UINT16(24400u, bridge.telemetry().battery_right.millivolts);
+
+    // 3. Bring RX link active so RX itself is not in failsafe
+    CrsfRxControlSnapshot snap{};
+    snap.failsafe_active = false;
+    snap.rf_linked = true;
+    snap.rf_lq_pct = 99u;
+    snap.rc_frames_received = 5u;
+    snap.gamepad.connected = true;
+    snap.gamepad.armed = true;
+    snap.gamepad.last_packet_ms = 1050u;
+    bridge.tick(1050u, snap, nullptr, nullptr);
+    snap.gamepad.last_packet_ms = 1260u;
+    bridge.tick(1260u, snap, nullptr, nullptr);
+    TEST_ASSERT_TRUE(bridge.motionUnlocked());
+
+    // 4. Snoop 0x310 DroidTelemetry (8B): online=0x0F, flags=driveEnabled|soundReady (0x09),
+    //    activeEffectId=8 (Cantina), fxSeq=5, rumbleCmd=ShortTick(1), rumbleSeq=2
+    Can20AFrame f310{0x310u, 8u, {0x0Fu, 0x09u, 8u, 5u, 1u, 2u, 63u, 20u}, false};
+    bridge.onCanFrameReceived(f310, 1270u);
+    TEST_ASSERT_EQUAL_UINT16(0x001Fu, bridge.telemetry().online_boards_mask);  // 0x0F | (1<<4)
+    // soundReady (bit3 of 0x310) MUST NOT pollute alarmLevel bits [4:3] of 0x5200 status_flags!
+    TEST_ASSERT_EQUAL_UINT8(0u, (bridge.telemetry().status_flags >> 3u) & 0x03u);
+    TEST_ASSERT_EQUAL_STRING("ARM FX#8", bridge.telemetry().flight_mode_label);
+
+    // 5. Snoop 0x311 SoundTelemetry (4B): playing=true, soundSeq=9, bank=2, track=42
+    Can20AFrame f311{0x311u, 4u, {static_cast<uint8_t>(0x01u | (9u << 1u)), 2u, 42u, 0u}, false};
+    bridge.onCanFrameReceived(f311, 1280u);
+    TEST_ASSERT_TRUE(bridge.telemetry().sound_playing);
+    TEST_ASSERT_EQUAL_UINT8(9u, bridge.telemetry().sound_seq);
+    TEST_ASSERT_EQUAL_UINT8(2u, bridge.telemetry().sound_bank);
+    TEST_ASSERT_EQUAL_UINT16(42u, bridge.telemetry().sound_track);
+
+    // 6. Pipe RX telemetry over CRSF 0x80 (0xF2) + 0x21 + 0x08 into Lite CrsfLinkEngine!
+    CrsfLinkEngine rx_crsf;
+    CrsfLinkEngine lite_crsf;
+    rx_crsf.init(BoardRole::Rx, rx_cfg, 1000u);
+    lite_crsf.init(BoardRole::Lite, lite_cfg, 1000u);
+
+    rx_crsf.setRxDroidTelemetry(bridge.telemetry());
+    std::vector<uint8_t> wire;
+    auto cap = +[](const uint8_t* data, size_t len, void* ctx) {
+        auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+        v->insert(v->end(), data, data + len);
+    };
+    rx_crsf.tick(1300u, nullptr, nullptr, cap, &wire);
+    lite_crsf.feedRxBytes(wire.data(), wire.size(), 1305u);
+
+    const DroidTelemetryState& dec = lite_crsf.telemetry();
+    TEST_ASSERT_EQUAL_UINT16(0x001Fu, dec.online_boards_mask);
+    TEST_ASSERT_EQUAL_UINT16(24800u, dec.rx_vin_mv);
+    TEST_ASSERT_TRUE(dec.battery_left.present);
+    TEST_ASSERT_EQUAL_UINT8(2u, dec.battery_left.level);
+    TEST_ASSERT_TRUE(dec.battery_right.present);
+    TEST_ASSERT_EQUAL_UINT8(62u, dec.battery_right.pct);
+    TEST_ASSERT_EQUAL_UINT16(24400u, dec.battery_right.millivolts);
+    TEST_ASSERT_EQUAL_UINT8(8u, dec.active_effect_id);
+    TEST_ASSERT_EQUAL_UINT8(5u, dec.fx_seq);
+    TEST_ASSERT_EQUAL(RumbleNotifyPattern::ShortTick, dec.rumble_cmd);
+    TEST_ASSERT_EQUAL_UINT8(2u, dec.rumble_seq);
+    TEST_ASSERT_TRUE(dec.sound_playing);
+    TEST_ASSERT_EQUAL_UINT8(9u, dec.sound_seq);
+    TEST_ASSERT_EQUAL_UINT8(2u, dec.sound_bank);
+    TEST_ASSERT_EQUAL_UINT16(42u, dec.sound_track);
+    TEST_ASSERT_EQUAL_STRING("ARM FX#8", dec.flight_mode_label);
+
+    // 7. Verify alarmLevel bits [4:3] rise on Low battery or dropped CAN board, and 0x300 expires > 5,000 ms!
+    Can20AFrame bat_l_low{0x300u, 2u, {0u, 0u}, false};
+    bridge.onCanFrameReceived(bat_l_low, 1400u);
+    TEST_ASSERT_EQUAL_UINT8(1u, (bridge.telemetry().status_flags >> 3u) & 0x03u);
+
+    // Advance past 5,000 ms battery timeout (t = 6500 ms) without new 0x300 -> packs expire to present=false!
+    snap.gamepad.last_packet_ms = 6500u;
+    bridge.tick(6500u, snap, nullptr, nullptr);
+    TEST_ASSERT_FALSE(bridge.telemetry().battery_left.present);
+    TEST_ASSERT_FALSE(bridge.telemetry().battery_right.present);
+    // R2MoteRx self bit (1 << 4) ALWAYS remains set in online_boards_mask!
+    TEST_ASSERT_TRUE((bridge.telemetry().online_boards_mask & (1u << 4)) != 0u);
+}
+
+void test_shared_osd_geometries_rotations_zero_ram_and_burn_in_fsm(void) {
+    // 1. DisplayType::None -> 0x0 geometry, 0 commands, 0 B page buffer
+    const DisplayGeometry none_geom = getDisplayGeometry(DisplayType::None, 0u);
+    TEST_ASSERT_EQUAL_UINT16(0u, none_geom.phys_width);
+    TEST_ASSERT_EQUAL_UINT16(0u, none_geom.phys_height);
+
+    OsdRenderInput in{};
+    in.health.role = BoardRole::Lite;
+    in.health.mode = OperatingMode::Normal;
+    in.health.rf_linked = true;
+    in.health.rf_lq_pct = 98u;
+    in.health.rf_rssi_dbm = -48;
+    in.health.armed = true;
+    in.health.failsafe_active = false;
+    in.health.power_rail_mv = 3950u;
+    in.health.gamepad.connected = true;
+    in.health.gamepad.battery_pct = 85u;
+    in.health.telemetry.online_boards_mask = 0x001Fu;
+    in.health.telemetry.battery_left = {true, 2u, 85u, 25100u};
+    in.health.telemetry.battery_right = {true, 1u, 52u, 24200u};
+    in.health.telemetry.active_effect_id = 8u;
+    in.health.telemetry.fx_seq = 1u;
+    in.health.telemetry.sound_playing = true;
+    in.health.telemetry.sound_seq = 3u;
+    in.health.telemetry.sound_bank = 2u;
+    in.health.telemetry.sound_track = 42u;
+    in.can_kbps = 125u;
+
+    OsdScene none_scene{};
+    buildDiagnosticOsdScene(none_geom, in, &none_scene);
+    TEST_ASSERT_EQUAL(0u, none_scene.count);
+
+    // 2. Verify ADR 0005 widget string formatting on both Lite and RX
+    char buf[32] = {};
+    formatOsdWidget(OsdWidgetId::RfLq, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("LQ  98%", buf);
+    formatOsdWidget(OsdWidgetId::RfRssi, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("-48dBm", buf);
+    formatOsdWidget(OsdWidgetId::ArmState, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("ARMED", buf);
+    formatOsdWidget(OsdWidgetId::BatPad, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("PAD 85%", buf);
+    formatOsdWidget(OsdWidgetId::BatLite, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("LITE 3.95V", buf);
+    formatOsdWidget(OsdWidgetId::CanBoards, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("CAN K F D M R", buf);
+    formatOsdWidget(OsdWidgetId::ActiveFx, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("FX #8", buf);
+    formatOsdWidget(OsdWidgetId::ActiveSound, in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("SND B2 #42", buf);
+
+    OsdRenderInput rx_in = in;
+    rx_in.health.role = BoardRole::Rx;
+    rx_in.health.power_rail_mv = 24800u;
+    formatOsdWidget(OsdWidgetId::RxVin, rx_in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("VIN 24.8V", buf);
+    formatOsdWidget(OsdWidgetId::RxBuses, rx_in, buf, sizeof(buf), false);
+    TEST_ASSERT_EQUAL_STRING("CAN 125k", buf);
+
+    // 3. Rasterize all 4 hardware geometries (128x32, 128x64, 160x80, 240x240) x all 4 rotations (0..3)
+    const DisplayType types[4] = {
+        DisplayType::I2cOled128x32,
+        DisplayType::I2cOled128x64,
+        DisplayType::SpiTft160x80,
+        DisplayType::SpiTft240x240,
+    };
+
+    for (DisplayType dt : types) {
+        for (uint8_t rot = 0u; rot < 4u; ++rot) {
+            const DisplayGeometry g = getDisplayGeometry(dt, rot);
+            OsdScene scene{};
+            buildDiagnosticOsdScene(g, (rot & 1u) ? rx_in : in, &scene);
+            TEST_ASSERT_TRUE(scene.count >= 4u);
+
+            if (g.is_oled) {
+                std::vector<uint8_t> pages(static_cast<size_t>(g.phys_width) * (g.phys_height / 8u), 0u);
+                const size_t n = rasterizeSceneToOledPageBuffer(scene, pages.data(), pages.size());
+                TEST_ASSERT_EQUAL(pages.size(), n);
+
+                size_t lit_pixels = 0u;
+                for (uint16_t py = 0u; py < g.phys_height; ++py) {
+                    for (uint16_t px = 0u; px < g.phys_width; ++px) {
+                        if (readOledPagePixel(g, pages.data(), px, py)) {
+                            ++lit_pixels;
+                        }
+                    }
+                }
+                TEST_ASSERT_TRUE(lit_pixels > 80u);
+            } else {
+                // Verify 16-row DMA band rendering matches full-frame rendering 100% pixel-for-pixel!
+                const size_t total_px = static_cast<size_t>(g.phys_width) * g.phys_height;
+                std::vector<uint16_t> full_fb(total_px, 0u);
+                std::vector<uint16_t> banded_fb(total_px, 0u);
+
+                rasterizeSceneToRgb565Band(scene, 0u, g.phys_height, full_fb.data(), /*big_endian=*/false);
+                for (uint16_t py = 0u; py < g.phys_height; py = static_cast<uint16_t>(py + 16u)) {
+                    const uint16_t bh = std::min<uint16_t>(16u, static_cast<uint16_t>(g.phys_height - py));
+                    rasterizeSceneToRgb565Band(
+                        scene,
+                        py,
+                        bh,
+                        banded_fb.data() + static_cast<size_t>(py) * g.phys_width,
+                        /*big_endian=*/false);
+                }
+
+                size_t non_black = 0u;
+                for (size_t i = 0u; i < total_px; ++i) {
+                    TEST_ASSERT_EQUAL_UINT16(full_fb[i], banded_fb[i]);
+                    if (full_fb[i] != OsdColor::kBlack) {
+                        ++non_black;
+                    }
+                }
+                TEST_ASSERT_TRUE(non_black > 200u);
+            }
+        }
+    }
+
+    // 4. Burn-in dim (15% @ disp_sleep_s/2 = 60s) -> sleep (0% @ 120s) -> immediate wake FSM!
+    R2MoteConfig cfg = R2MoteConfig::defaultsForRole(BoardRole::Lite);
+    cfg.disp_bright = 200u;
+    cfg.disp_sleep_s = 120u;
+
+    OsdBurnInController burn;
+    burn.reset(1000u);
+    bool woke = false;
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(1000u, cfg, in, &woke));
+    TEST_ASSERT_EQUAL_UINT8(200u, burn.effectiveBrightness(cfg));
+
+    // At +59,999 ms (< 60s): still Active (100%)
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(60999u, cfg, in, &woke));
+    TEST_ASSERT_EQUAL_UINT8(200u, burn.effectiveBrightness(cfg));
+
+    // At +60,000 ms (disp_sleep_s / 2): Dimmed to 15% (200 * 15% = 30)
+    TEST_ASSERT_EQUAL(OsdPowerState::Dimmed, burn.update(61000u, cfg, in, &woke));
+    TEST_ASSERT_EQUAL_UINT8(15u, burn.effectiveScalePct());
+    TEST_ASSERT_EQUAL_UINT8(30u, burn.effectiveBrightness(cfg));
+
+    // At +120,000 ms (disp_sleep_s): Sleeping (0%)
+    TEST_ASSERT_EQUAL(OsdPowerState::Sleeping, burn.update(121000u, cfg, in, &woke));
+    TEST_ASSERT_EQUAL_UINT8(0u, burn.effectiveBrightness(cfg));
+
+    // Wake #1: sound_seq increment -> immediate Active (200)!
+    in.health.telemetry.sound_seq = 4u;
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(121100u, cfg, in, &woke));
+    TEST_ASSERT_TRUE(woke);
+    TEST_ASSERT_EQUAL_UINT8(200u, burn.effectiveBrightness(cfg));
+
+    // Sleep again at +120s, then Wake #2: fx_seq increment
+    TEST_ASSERT_EQUAL(OsdPowerState::Sleeping, burn.update(241100u, cfg, in, &woke));
+    in.health.telemetry.fx_seq = 2u;
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(241200u, cfg, in, &woke));
+    TEST_ASSERT_TRUE(woke);
+
+    // Sleep again, then Wake #3: rumble_seq increment
+    TEST_ASSERT_EQUAL(OsdPowerState::Sleeping, burn.update(361200u, cfg, in, &woke));
+    in.health.telemetry.rumble_seq = 9u;
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(361300u, cfg, in, &woke));
+    TEST_ASSERT_TRUE(woke);
+
+    // Sleep again, then Wake #4: battery alarm (Left drops to Low = 0)
+    TEST_ASSERT_EQUAL(OsdPowerState::Sleeping, burn.update(481300u, cfg, in, &woke));
+    in.health.telemetry.battery_left.level = 0u;
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(481400u, cfg, in, &woke));
+    TEST_ASSERT_TRUE(woke);
+
+    // Sleep again, then Wake #5: button press
+    TEST_ASSERT_EQUAL(OsdPowerState::Sleeping, burn.update(601400u, cfg, in, &woke));
+    in.health.gamepad.buttons = static_cast<uint16_t>(R2Btn::A);
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(601500u, cfg, in, &woke));
+    TEST_ASSERT_TRUE(woke);
+
+    // Sleep again, then Wake #6: failsafe transition
+    TEST_ASSERT_EQUAL(OsdPowerState::Sleeping, burn.update(721500u, cfg, in, &woke));
+    in.health.failsafe_active = true;
+    in.health.armed = false;
+    TEST_ASSERT_EQUAL(OsdPowerState::Active, burn.update(721600u, cfg, in, &woke));
+    TEST_ASSERT_TRUE(woke);
+}
+
 }  // namespace
 
 int main(int /*argc*/, char** /*argv*/) {
@@ -1775,5 +2385,10 @@ int main(int /*argc*/, char** /*argv*/) {
     RUN_TEST(test_elrs_boot_param_configurator_lite_rx_and_bare_bench);
     RUN_TEST(test_rumble_engine_categories_toggles_rate_cap_and_zero_sound_fx);
     RUN_TEST(test_crsf_link_engine_end_to_end_and_status_telemetry_json);
+    RUN_TEST(test_rx_c2b5_button_mapping_and_analog_wire_codecs);
+    RUN_TEST(test_rx_can_announce_continuous_50hz_100hz_and_button_edge_flush);
+    RUN_TEST(test_rx_hop2_failsafe_and_200ms_anti_lurch_recovery);
+    RUN_TEST(test_rx_can_telemetry_snooping_to_crsf_0x80_end_to_end);
+    RUN_TEST(test_shared_osd_geometries_rotations_zero_ram_and_burn_in_fsm);
     return UNITY_END();
 }

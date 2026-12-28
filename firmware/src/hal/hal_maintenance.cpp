@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "hal/hal_adc.h"
+#include "hal/hal_display.h"
 #include "hal/hal_elrs_uart.h"
 #include "hal/hal_gamepad_lite.h"
 #include "hal/hal_gpio.h"
@@ -167,6 +168,7 @@ esp_err_t handleApiConfigPost(httpd_req_t* req) {
                                 "{\"ok\":false,\"error\":\"nvs_commit_failed\"}");
     }
     notifyElrsConfigUpdated(updated);
+    notifyDisplayConfigUpdated(updated);
 
     char json[kProtocolJsonBufSize] = {};
     serializeConfigEnvelopeJson(updated, json, sizeof(json));
