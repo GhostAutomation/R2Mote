@@ -466,8 +466,19 @@ def patch_cmd_system_common_text(src: str) -> str:
     return f"// {PATCH_MARKER}: ESP-IDF 5.3 chip_info compatibility\n" + src
 
 
+def patch_btstack_kconfig_text(src: str) -> str:
+    """Replaces 'visible if' inside config BTSTACK_INTERNAL_BT with 'depends on' for ESP-IDF 5.3 kconfiglib."""
+    if PATCH_MARKER in src:
+        return src
+    return (
+        f"# {PATCH_MARKER}: ESP-IDF 5.3 kconfiglib compatibility (config uses 'depends on', not menu-only 'visible if')\n"
+        + src.replace("    visible if BT_CONTROLLER_ONLY", "    depends on BT_CONTROLLER_ONLY")
+    )
+
+
 def apply_patches_to_trees(bp32_dir: Path, btstack_dir: Path) -> None:
     btstack_cfg = btstack_dir / "port" / "esp32" / "components" / "btstack_config" / "include" / "btstack_config.h"
+    btstack_kconfig = btstack_dir / "port" / "esp32" / "components" / "btstack" / "Kconfig"
     uni_bt_le = bp32_dir / "src" / "components" / "bluepad32" / "bt" / "uni_bt_le.c"
     xboxone_c = bp32_dir / "src" / "components" / "bluepad32" / "parser" / "uni_hid_parser_xboxone.c"
     l2cap_c = btstack_dir / "src" / "l2cap.c"
@@ -480,6 +491,11 @@ def apply_patches_to_trees(bp32_dir: Path, btstack_dir: Path) -> None:
         patch_btstack_config_text(btstack_cfg.read_text(encoding="utf-8")),
         encoding="utf-8",
     )
+    if btstack_kconfig.is_file():
+        btstack_kconfig.write_text(
+            patch_btstack_kconfig_text(btstack_kconfig.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
     uni_bt_le.write_text(
         patch_uni_bt_le_text(uni_bt_le.read_text(encoding="utf-8")),
         encoding="utf-8",
@@ -593,37 +609,52 @@ def run_self_test() -> int:
         "}\n"
     )
 
+    sample_btstack_kconfig = (
+        'menu "BTstack Configuration"\n'
+        "config BTSTACK_INTERNAL_BT\n"
+        "    visible if BT_CONTROLLER_ONLY\n"
+        '    bool "Support for SoC Bluetooth"\n'
+        "endmenu\n"
+    )
+
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         bp32 = root / "bluepad32"
         bts = root / "btstack"
         cfg_p = bts / "port" / "esp32" / "components" / "btstack_config" / "include" / "btstack_config.h"
+        kcfg_p = bts / "port" / "esp32" / "components" / "btstack" / "Kconfig"
         le_p = bp32 / "src" / "components" / "bluepad32" / "bt" / "uni_bt_le.c"
         xb_p = bp32 / "src" / "components" / "bluepad32" / "parser" / "uni_hid_parser_xboxone.c"
 
         cfg_p.parent.mkdir(parents=True, exist_ok=True)
+        kcfg_p.parent.mkdir(parents=True, exist_ok=True)
         le_p.parent.mkdir(parents=True, exist_ok=True)
         xb_p.parent.mkdir(parents=True, exist_ok=True)
 
         cfg_p.write_text(sample_btstack_cfg, encoding="utf-8")
+        kcfg_p.write_text(sample_btstack_kconfig, encoding="utf-8")
         le_p.write_text(sample_uni_bt_le, encoding="utf-8")
         xb_p.write_text(sample_xboxone, encoding="utf-8")
 
         # First pass
         apply_patches_to_trees(bp32, bts)
         cfg_after_1 = cfg_p.read_text(encoding="utf-8")
+        kcfg_after_1 = kcfg_p.read_text(encoding="utf-8")
         le_after_1 = le_p.read_text(encoding="utf-8")
         xb_after_1 = xb_p.read_text(encoding="utf-8")
 
         # Second pass (verify strict idempotency)
         apply_patches_to_trees(bp32, bts)
         assert cfg_p.read_text(encoding="utf-8") == cfg_after_1, "btstack_config.h patch not idempotent"
+        assert kcfg_p.read_text(encoding="utf-8") == kcfg_after_1, "btstack Kconfig patch not idempotent"
         assert le_p.read_text(encoding="utf-8") == le_after_1, "uni_bt_le.c patch not idempotent"
         assert xb_p.read_text(encoding="utf-8") == xb_after_1, "uni_hid_parser_xboxone.c patch not idempotent"
 
         # Verify mandatory symbols and BLE parameters
         assert "MAX_NR_BATTERY_SERVICE_CLIENTS" in cfg_after_1
         assert "ENABLE_GATT_CLIENT_PAIRING" in cfg_after_1
+        assert "    depends on BT_CONTROLLER_ONLY" in kcfg_after_1
+        assert "    visible if BT_CONTROLLER_ONLY" not in kcfg_after_1
         assert '#include "ble/gatt-service/battery_service_client.h"' in le_after_1
         assert "battery_service_client_init();" in le_after_1
         assert "battery_service_client_connect(" in le_after_1
@@ -635,7 +666,7 @@ def run_self_test() -> int:
         assert "ctl->battery = prev_battery;" in xb_after_1
         assert "r2mote_xboxone_record_battery(d, value);" in xb_after_1
 
-    print("[PASS] setup_bluepad32.py --self-test verified BLE 0x180F BAS, 200ms supervision timeout, Xbox battery retention, and idempotency.")
+    print("[PASS] setup_bluepad32.py --self-test verified BLE 0x180F BAS, 200ms supervision timeout, Xbox battery retention, Kconfiglib v1 compat, and idempotency.")
     return 0
 
 
