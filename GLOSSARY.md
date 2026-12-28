@@ -20,12 +20,15 @@ Universal droid-side receiver board that decodes RF commands from **R2Mote Lite*
 Private mobile companion application dedicated exclusively to configuring and inspecting C2B5 over short-range Bluetooth, kept separate from the shared **R2Mote** hardware ecosystem.
 
 **R2Mote Web Flasher**:
-Zero-backend browser portal allowing builders to install **R2Mote Lite** and **R2Mote RX** firmware over USB, provision attached radio sub-modules (via guided presets or custom binary upload), and customize runtime settings or test live inputs over USB and **Maintenance Mode** Wi-Fi.
+Zero-backend browser portal allowing builders to install **R2Mote Lite** and **R2Mote RX** firmware over USB, provision attached radio sub-modules (via guided presets or custom binary upload), customize runtime settings, **Droid Telemetry** lookup tables, and multi-page **OSD Layout** screens, or test live inputs over USB and **Maintenance Mode** Wi-Fi.
 
 ## Concepts
 
 **Droid Telemetry**:
-Live health and activity state originating from the droid—battery levels, bus presence, RF link quality, active sound playback (whether a sound is playing and its identifier), and active choreography/FX—sent back from **R2Mote RX** to **R2Mote Lite** or **R2Mote Pro**.
+Live health and activity state originating from the droid—battery levels, bus presence, RF link quality, active sound playback (whether a sound is playing and its identifier), active choreography/FX, and custom community values—sent back from **R2Mote RX** to **R2Mote Lite** or **R2Mote Pro**.
+
+**OSD Layout**:
+User-defined multi-page screen configuration created via drag-and-drop in **R2Mote Web Flasher** (inspired by Betaflight OSD) that places **Droid Telemetry** and link widgets onto the optional display of **R2Mote Lite** or **R2Mote RX**.
 
 **R2Mote Framed UART**:
 Clean bidirectional serial protocol between **R2Mote RX** and a droid brain that exposes pre-decoded controller axes, buttons, failsafe state, and **Droid Telemetry** while encapsulating all internal ExpressLRS/CRSF framing inside **R2Mote**.
