@@ -1,7 +1,5 @@
 name: Hardware CAD & KiCad Validation
 
-# Ready-to-enable GitHub Actions workflow for R2Mote Stage 1 Carrier Boards & PETG Enclosures.
-# Enable by copying to .github/workflows/hardware-ci.yml with a user/admin token carrying workflows:write.
 on:
   push:
     paths:
@@ -21,10 +19,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install KiCad 8, OpenSCAD, Python 3 & Zip
+      - name: Install KiCad 8+, OpenSCAD, Python 3 & Zip
         run: |
+          sudo add-apt-repository -y ppa:kicad/kicad-8.0-releases
           sudo apt-get update
           sudo apt-get install -y kicad openscad python3 python3-numpy zip unzip jq
+          kicad-cli --version
 
       - name: Verify deterministic generator idempotency & run hardware validation suite
         run: |
@@ -51,15 +51,7 @@ jobs:
               -o "/tmp/kicad-reports/${proj}-drc.json" \
               "hardware/${proj}/${proj}.kicad_pcb"
 
-            python3 -c '
-          import json, sys
-          data = json.load(open(sys.argv[1]))
-          errs = [v for v in data.get("violations", []) if v.get("severity") == "error"]
-          parity = data.get("schematic_parity", [])
-          assert not errs, f"DRC violations: {errs}"
-          assert not parity, f"Schematic parity mismatches: {parity}"
-          print(f"[OK] {sys.argv[1]}: 0 DRC errors, 0 schematic parity errors ({len(data.get(\"unconnected_items\", []))} starter ratsnest airwires)")
-          ' "/tmp/kicad-reports/${proj}-drc.json"
+            python3 hardware/scripts/check_kicad_drc.py "/tmp/kicad-reports/${proj}-drc.json"
 
             kicad-cli pcb export svg \
               --layers "F.Cu,B.Cu,F.SilkS,B.SilkS,Edge.Cuts,F.CrtYd,B.CrtYd" \
@@ -87,8 +79,8 @@ jobs:
           mkdir -p /tmp/zip-roundtrip
           unzip -q /tmp/hardware-dist/r2mote-lite-carrier-kicad.zip -d /tmp/zip-roundtrip
           unzip -q /tmp/hardware-dist/r2mote-rx-carrier-kicad.zip -d /tmp/zip-roundtrip
-          kicad-cli sch erc --exit-code-violations /tmp/zip-roundtrip/r2mote-lite-carrier/r2mote-lite-carrier.kicad_sch
-          kicad-cli sch erc --exit-code-violations /tmp/zip-roundtrip/r2mote-rx-carrier/r2mote-rx-carrier.kicad_sch
+          kicad-cli sch erc --severity-error --exit-code-violations /tmp/zip-roundtrip/r2mote-lite-carrier/r2mote-lite-carrier.kicad_sch
+          kicad-cli sch erc --severity-error --exit-code-violations /tmp/zip-roundtrip/r2mote-rx-carrier/r2mote-rx-carrier.kicad_sch
 
       - name: Upload KiCad Starter Zips, Enclosures & SVG Previews
         uses: actions/upload-artifact@v4

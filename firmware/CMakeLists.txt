@@ -5,28 +5,28 @@ set(R2MOTE_IS_LITE_VARIANT OFF)
 if(R2MOTE_TARGET_VARIANT STREQUAL "lite_4mb")
     set(R2MOTE_IS_LITE_VARIANT ON)
     set(SDKCONFIG_DEFAULTS
-        "cfg/sdkconfig.common"
-        "cfg/sdkconfig.lite"
-        "cfg/sdkconfig.4mb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.common"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.lite"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.4mb"
     )
 elseif(R2MOTE_TARGET_VARIANT STREQUAL "lite_8mb")
     set(R2MOTE_IS_LITE_VARIANT ON)
     set(SDKCONFIG_DEFAULTS
-        "cfg/sdkconfig.common"
-        "cfg/sdkconfig.lite"
-        "cfg/sdkconfig.8mb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.common"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.lite"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.8mb"
     )
 elseif(R2MOTE_TARGET_VARIANT STREQUAL "rx_4mb")
     set(SDKCONFIG_DEFAULTS
-        "cfg/sdkconfig.common"
-        "cfg/sdkconfig.rx"
-        "cfg/sdkconfig.4mb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.common"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.rx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.4mb"
     )
 elseif(R2MOTE_TARGET_VARIANT STREQUAL "rx_8mb")
     set(SDKCONFIG_DEFAULTS
-        "cfg/sdkconfig.common"
-        "cfg/sdkconfig.rx"
-        "cfg/sdkconfig.8mb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.common"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.rx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cfg/sdkconfig.8mb"
     )
 else()
     message(FATAL_ERROR "R2MOTE_TARGET_VARIANT must be set to lite_4mb, lite_8mb, rx_4mb, or rx_8mb")

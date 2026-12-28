@@ -31,10 +31,23 @@ idf_component_register(
     INCLUDE_DIRS
         "."
         "../include"
+    PRIV_REQUIRES
+        driver
+        esp_adc
+        esp_wifi
+        esp_http_server
+        esp_netif
+        esp_event
+        app_update
+        esp_partition
+        bootloader_support
+        nvs_flash
+        esp_timer
+        lwip
 )
 
-if(R2MOTE_TARGET_VARIANT STREQUAL "lite_4mb" OR R2MOTE_TARGET_VARIANT STREQUAL "lite_8mb")
-    idf_component_optional_requires(PRIVATE bluepad32 btstack bt)
-endif()
+# Resolves in both ESP-IDF Pass-1 requirements expansion and Pass-2 build:
+# bluepad32 & btstack exist in BUILD_COMPONENTS on Lite targets only.
+idf_component_optional_requires(PRIVATE bluepad32 btstack bt)
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u g_r2mote_image_sentinel")

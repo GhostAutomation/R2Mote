@@ -1222,7 +1222,7 @@ def write_bom_csv(csv_path: Path, board: BoardDesign, syms: dict) -> None:
         grouped[key]["refs"].append(comp.ref)
 
     with csv_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
+        writer = csv.writer(f, lineterminator="\n")
         writer.writerow(
             [
                 "Designator",
