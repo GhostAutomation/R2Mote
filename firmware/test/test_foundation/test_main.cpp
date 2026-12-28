@@ -50,10 +50,12 @@ static int g_tests_failed = 0;
 #include "r2mote_adc_math.h"
 #include "r2mote_button.h"
 #include "r2mote_crsf_frames.h"
+#include "r2mote_crsf_link.h"
 #include "r2mote_gamepad.h"
 #include "r2mote_led.h"
 #include "r2mote_nvs.h"
 #include "r2mote_protocol.h"
+#include "r2mote_rumble.h"
 #include "r2mote_sentinel.h"
 #include "r2mote_types.h"
 
@@ -861,6 +863,897 @@ void test_hop1_freshness_watchdog_anti_lurch_and_clicks(void) {
     TEST_ASSERT_EQUAL(GamepadTransport::BluetoothClassic, st.transport);
 }
 
+// ---------------------------------------------------------------------------
+// Issue #15 Unit Tests: CRSF 0x16 Full Res 12ch Mixed, Stream Resync,
+// 0x80 (0xF2) / 0x08 / 0x21 Telemetry, ELRS Boot Configurator, & RumbleEngine
+// ---------------------------------------------------------------------------
+
+void test_crsf_0x16_ota8_roundtrip_and_exhaustive_65536_buttons(void) {
+    // 1. Primary-source stick center 0 -> 992 -> CRSF_to_UINT10(512) -> UINT10_to_CRSF(992) -> exact 0,
+    //    AND OTA_Packet8_s Div2/Mult2 (992 >> 1) << 1 == 992 -> exact 0!
+    const uint16_t mid_crsf = encodeStickToCrsf11(0);
+    TEST_ASSERT_EQUAL_UINT16(CrsfConst::kChannelMid, mid_crsf);
+    TEST_ASSERT_EQUAL_UINT16(512u, elrsCrsfToUint10(mid_crsf));
+    TEST_ASSERT_EQUAL_UINT16(CrsfConst::kChannelMid, elrsUint10ToCrsf(elrsCrsfToUint10(mid_crsf)));
+    TEST_ASSERT_EQUAL_INT16(0, decodeStickFromCrsf11(elrsUint10ToCrsf(elrsCrsfToUint10(mid_crsf))));
+    TEST_ASSERT_EQUAL_UINT16(CrsfConst::kChannelMid,
+                             elrsUnpack10ToUInt11Mult2(elrsDecimate11To10Div2(mid_crsf)));
+    TEST_ASSERT_EQUAL_INT16(0, decodeStickFromCrsf11(
+                                   elrsUnpack10ToUInt11Mult2(elrsDecimate11To10Div2(mid_crsf))));
+
+    // Endpoints (-32767 -> 172, +32767 -> 1811 -> 1810 over OTA8 / 1811 over UINT10) & monotonicity
+    TEST_ASSERT_EQUAL_UINT16(172u, encodeStickToCrsf11(-32767));
+    TEST_ASSERT_EQUAL_UINT16(1811u, encodeStickToCrsf11(32767));
+    TEST_ASSERT_EQUAL_INT16(-32767, decodeStickFromCrsf11(
+                                        elrsUnpack10ToUInt11Mult2(elrsDecimate11To10Div2(172u))));
+    TEST_ASSERT_EQUAL_INT16(32767, decodeStickFromCrsf11(
+                                       elrsUnpack10ToUInt11Mult2(elrsDecimate11To10Div2(1811u))));
+    TEST_ASSERT_EQUAL_INT16(32767, decodeStickFromCrsf11(elrsUint10ToCrsf(elrsCrsfToUint10(1811u))));
+
+    int16_t prev_decoded = -32767;
+    for (int32_t s = -32767; s <= 32767; s += 64) {
+        const uint16_t c11 = encodeStickToCrsf11(static_cast<int16_t>(s));
+        const uint16_t ota_c11 = elrsUnpack10ToUInt11Mult2(elrsDecimate11To10Div2(c11));
+        const int16_t dec = decodeStickFromCrsf11(ota_c11);
+        TEST_ASSERT_TRUE(dec >= prev_decoded);
+        prev_decoded = dec;
+    }
+
+    // 2. All 1,024 trigger steps (0..1023) on CH5 (LT) and CH6 (RT) round-trip with 0 error across OTA_Packet8_s
+    uint16_t rx_ch_state[16] = {};
+    for (int i = 0; i < 16; ++i) rx_ch_state[i] = CrsfConst::kChannelMid;
+
+    for (uint16_t trig = 0; trig <= 1023u; ++trig) {
+        GamepadState gp{};
+        gp.connected = true;
+        gp.armed = true;
+        gp.lt = trig;
+        gp.rt = static_cast<uint16_t>(1023u - trig);
+
+        uint8_t tx23[CrsfConst::kRcFrame23WireSize] = {};
+        TEST_ASSERT_EQUAL(CrsfConst::kRcFrame23WireSize, encodeCrsfRcChannelsFrame(gp, tx23));
+        TEST_ASSERT_EQUAL_UINT8(0xEEu, tx23[0]);
+        TEST_ASSERT_EQUAL_UINT8(25u, tx23[1]);
+        TEST_ASSERT_EQUAL_UINT8(0x16u, tx23[2]);
+        TEST_ASSERT_EQUAL_UINT8(CrsfConst::kChannelsStatusArmed, tx23[25]);
+
+        ElrsSimulatedOta8Packet ota8{};
+        simulateElrsOta8Pack12chMixed(tx23, /*is_high_aux=*/false, &ota8);
+        uint8_t rx22[CrsfConst::kRcFrame22WireSize] = {};
+        TEST_ASSERT_TRUE(simulateElrsOta8Unpack12chMixed(ota8, rx_ch_state, rx22));
+
+        GamepadState out{};
+        TEST_ASSERT_TRUE(decodeCrsfRcChannelsPayload(&rx22[3], 22u, 100u, &out));
+        TEST_ASSERT_TRUE(out.armed);
+        TEST_ASSERT_EQUAL_UINT16(trig, out.lt);
+        TEST_ASSERT_EQUAL_UINT16(static_cast<uint16_t>(1023u - trig), out.rt);
+    }
+
+    // 3. Exhaustive 65,536 button bitmask round-trip (0x0000..0xFFFF) across simulated OTA_Packet8_s:
+    //    Proves ZERO bit errors and ZERO inter-button chord tearing across CH7 & CH8!
+    for (uint32_t mask = 0; mask <= 0xFFFFu; ++mask) {
+        GamepadState gp{};
+        gp.connected = true;
+        gp.armed = (mask & 1u) != 0u;  // Alternate armed/disarmed on every mask too!
+        gp.buttons = static_cast<uint16_t>(mask);
+
+        uint8_t tx23[CrsfConst::kRcFrame23WireSize] = {};
+        encodeCrsfRcChannelsFrame(gp, tx23);
+
+        ElrsSimulatedOta8Packet ota8{};
+        simulateElrsOta8Pack12chMixed(tx23, /*is_high_aux=*/false, &ota8);
+        uint8_t rx22[CrsfConst::kRcFrame22WireSize] = {};
+        TEST_ASSERT_TRUE(simulateElrsOta8Unpack12chMixed(ota8, rx_ch_state, rx22));
+
+        GamepadState out22{};
+        GamepadState out23{};
+        TEST_ASSERT_TRUE(decodeCrsfRcChannelsPayload(&rx22[3], 22u, 200u, &out22));
+        TEST_ASSERT_TRUE(decodeCrsfRcChannelsPayload(&tx23[3], 23u, 200u, &out23));
+        TEST_ASSERT_EQUAL_UINT16(static_cast<uint16_t>(mask), out22.buttons);
+        TEST_ASSERT_EQUAL_UINT16(static_cast<uint16_t>(mask), out23.buttons);
+        TEST_ASSERT_EQUAL(gp.armed, out22.armed);
+        TEST_ASSERT_EQUAL(gp.armed, out23.armed);
+    }
+
+    // 4. CH9 battery_pct << 1 (0..100 and 255 unknown) + CH10..12 Pro Aux round-trip in isHighAux = true
+    const uint16_t pro_in[3] = {992u, 400u, 1600u};
+    for (uint16_t b = 0; b <= 255u; ++b) {
+        if (b > 100u && b < 255u) continue;
+        GamepadState gp{};
+        gp.connected = true;
+        gp.armed = true;
+        gp.battery_pct = static_cast<uint8_t>(b);
+
+        uint8_t tx23[CrsfConst::kRcFrame23WireSize] = {};
+        encodeCrsfRcChannelsFrame(gp, tx23, pro_in);
+
+        ElrsSimulatedOta8Packet ota8_hi{};
+        simulateElrsOta8Pack12chMixed(tx23, /*is_high_aux=*/true, &ota8_hi);
+        uint8_t rx22[CrsfConst::kRcFrame22WireSize] = {};
+        TEST_ASSERT_TRUE(simulateElrsOta8Unpack12chMixed(ota8_hi, rx_ch_state, rx22));
+
+        GamepadState out{};
+        uint16_t pro_out[3] = {};
+        TEST_ASSERT_TRUE(decodeCrsfRcChannelsPayload(&rx22[3], 22u, 300u, &out, pro_out));
+        TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(b), out.battery_pct);
+        TEST_ASSERT_EQUAL_UINT16(992u, pro_out[0]);
+        TEST_ASSERT_EQUAL_UINT16(400u, pro_out[1]);
+        TEST_ASSERT_EQUAL_UINT16(1600u, pro_out[2]);
+    }
+}
+
+void test_crsf_stream_parser_noise_resync_and_link_stats(void) {
+    CrsfStreamParser parser;
+
+    GamepadState gp{};
+    gp.connected = true;
+    gp.armed = true;
+    gp.lx = -20000;
+    gp.ry = 15000;
+    gp.buttons = static_cast<uint16_t>(R2Btn::RT | R2Btn::Cross);
+    gp.battery_pct = 91;
+
+    uint8_t rc_frame[CrsfConst::kRcFrame23WireSize] = {};
+    encodeCrsfRcChannelsFrame(gp, rc_frame);
+
+    CrsfLinkStatistics ls{};
+    ls.uplink_rssi_1_neg_dbm = 52;
+    ls.uplink_rssi_2_neg_dbm = 44;
+    ls.uplink_lq_pct = 99;
+    ls.uplink_snr_db = 9;
+    ls.active_antenna = 1;  // Select antenna 2 (-44 dBm)
+    ls.rf_mode = 6;
+    ls.uplink_tx_power_enum = 3;  // 100 mW
+    ls.downlink_rssi_neg_dbm = 48;
+    ls.downlink_lq_pct = 98;
+    ls.downlink_snr_db = 8;
+
+    uint8_t ls_frame[14] = {};
+    TEST_ASSERT_EQUAL(14u, encodeCrsfLinkStatisticsFrame(ls, ls_frame));
+
+    // Construct hostile byte stream:
+    //  - Random garbage bytes (0x00, 0x55, 0xFF)
+    //  - Sync byte with invalid length 0x01 and 0x3F (>62)
+    //  - Spoofed [0xC8, 0x3E, 0x16, 0xAA, 0xBB] false 62-byte header right in front of valid rc_frame!
+    //  - Corrupted copy of ls_frame (bad CRC) right in front of valid ls_frame!
+    std::vector<uint8_t> stream = {
+        0x00, 0x55, 0xFF,
+        0xC8, 0x01,              // Invalid len < 2
+        0xEE, 0x3F,              // Invalid len > 62
+        0xC8, 0x3E, 0x16, 0xAA   // Spoofed max-len header directly before real rc_frame!
+    };
+    stream.insert(stream.end(), rc_frame, rc_frame + sizeof(rc_frame));
+
+    uint8_t corrupt_ls[14] = {};
+    std::memcpy(corrupt_ls, ls_frame, sizeof(ls_frame));
+    corrupt_ls[13] ^= 0xFFu;  // Bad CRC8
+    stream.insert(stream.end(), corrupt_ls, corrupt_ls + sizeof(corrupt_ls));
+    stream.insert(stream.end(), ls_frame, ls_frame + sizeof(ls_frame));
+
+    // Also append a second rc_frame so total bytes after the spoofed 0x3E header exceed 64 bytes,
+    // proving continuous stream CRC-mismatch resync + pollFrame() drains queued frames immediately,
+    // followed by another spoofed 0x3E + 14B ls_frame at EOF to verify resyncStalledFrame()!
+    stream.insert(stream.end(), rc_frame, rc_frame + sizeof(rc_frame));
+    const uint8_t stalled_tail_hdr[] = {0xC8, 0x3E, 0x99};
+    stream.insert(stream.end(), stalled_tail_hdr, stalled_tail_hdr + sizeof(stalled_tail_hdr));
+    stream.insert(stream.end(), ls_frame, ls_frame + sizeof(ls_frame));
+
+    int parsed_rc = 0;
+    int parsed_ls = 0;
+    CrsfFrameView view{};
+    auto on_parsed = [&](const CrsfFrameView& v) {
+        if (v.type == CrsfConst::kFrameRcChannelsPacked) {
+            ++parsed_rc;
+            GamepadState dec{};
+            TEST_ASSERT_TRUE(decodeCrsfRcChannelsPayload(v.payload, v.payload_len, 500u, &dec));
+            TEST_ASSERT_TRUE(dec.armed);
+            TEST_ASSERT_EQUAL_UINT16(gp.buttons, dec.buttons);
+            TEST_ASSERT_EQUAL_UINT8(91u, dec.battery_pct);
+        } else if (v.type == CrsfConst::kFrameLinkStatistics) {
+            ++parsed_ls;
+            CrsfLinkStatistics dec_ls{};
+            TEST_ASSERT_TRUE(decodeCrsfLinkStatisticsPayload(v.payload, v.payload_len, &dec_ls));
+            bool linked = false;
+            uint8_t lq = 0;
+            int8_t rssi = 0;
+            applyLinkStatisticsToHealth(BoardRole::Rx, dec_ls, &linked, &lq, &rssi);
+            TEST_ASSERT_TRUE(linked);
+            TEST_ASSERT_EQUAL_UINT8(99u, lq);
+            TEST_ASSERT_EQUAL(-44, static_cast<int>(rssi));
+
+            applyLinkStatisticsToHealth(BoardRole::Lite, dec_ls, &linked, &lq, &rssi);
+            TEST_ASSERT_TRUE(linked);
+            TEST_ASSERT_EQUAL_UINT8(99u, lq);
+            TEST_ASSERT_EQUAL(-44, static_cast<int>(rssi));
+        }
+    };
+
+    for (uint8_t b : stream) {
+        if (parser.feedByte(b, &view)) {
+            on_parsed(view);
+            while (parser.pollFrame(&view)) {
+                on_parsed(view);
+            }
+        }
+    }
+    while (parser.bufferedBytes() > 0u) {
+        if (parser.resyncStalledFrame(&view)) {
+            on_parsed(view);
+            while (parser.pollFrame(&view)) {
+                on_parsed(view);
+            }
+        }
+    }
+
+    // All 4 valid frames (2 x rc_frame + 2 x ls_frame) MUST be recovered with zero frame loss!
+    TEST_ASSERT_EQUAL(2, parsed_rc);
+    TEST_ASSERT_EQUAL(2, parsed_ls);
+    TEST_ASSERT_TRUE(parser.crcErrors() >= 2u);
+    TEST_ASSERT_TRUE(parser.framingResyncs() >= 4u);
+
+    // LQ == 0 marks rf_linked = false and rssi = -120 dBm
+    ls.uplink_lq_pct = 0;
+    ls.downlink_lq_pct = 0;
+    bool linked = true;
+    uint8_t lq = 50;
+    int8_t rssi = -50;
+    applyLinkStatisticsToHealth(BoardRole::Lite, ls, &linked, &lq, &rssi);
+    TEST_ASSERT_FALSE(linked);
+    TEST_ASSERT_EQUAL_UINT8(0u, lq);
+    TEST_ASSERT_EQUAL(-120, static_cast<int>(rssi));
+}
+
+void test_crsf_0x80_dirty_slot_rate_limiter_and_0x08_0x21_companions(void) {
+    // 1. Strict CRSFRouter count bounds: 1..9 accepted, 0 and >=10 and 0xC8/0xEE rejected!
+    TelemetryKvSlot dummy_slots[10] = {};
+    for (size_t i = 0; i < 10; ++i) {
+        dummy_slots[i] = {TelemetryAppId::kSystemAndCanHealth, static_cast<uint32_t>(i)};
+    }
+    uint8_t buf[64] = {};
+    TEST_ASSERT_EQUAL(0u, encodeCrsfArdupilot0x80Frame(dummy_slots, 0u, buf));
+    TEST_ASSERT_EQUAL(0u, encodeCrsfArdupilot0x80Frame(dummy_slots, 10u, buf));
+    TEST_ASSERT_TRUE(encodeCrsfArdupilot0x80Frame(dummy_slots, 9u, buf) > 0u);
+
+    const uint8_t forged_addr_count[] = {0xF2u, 0xECu, 0x00, 0x52, 0, 0, 0, 0};
+    TelemetryKvSlot out_slots[9] = {};
+    size_t out_cnt = 0;
+    TEST_ASSERT_FALSE(decodeCrsfArdupilot0x80Payload(forged_addr_count, sizeof(forged_addr_count),
+                                                     out_slots, &out_cnt));
+
+    // 2. Dirty-slot 200 ms (<= 5 Hz) rate-limiting + 1 Hz refresh + optional 0x5202/0x5203 omission
+    RxTelemetryScheduler sched;
+    sched.reset();
+
+    DroidTelemetryState st{};
+    st.online_boards_mask = 0x001Fu;
+    st.status_flags = 0x01u;  // Armed
+    st.battery_left = {true, 2u, 88u, 0u};   // 0 mV initially -> 0x5202 MUST be omitted!
+    st.battery_right = {true, 2u, 86u, 0u};
+    st.battery_dome = {false, 3u, 127u, 0u}; // rx_vin_mv == 0 -> 0x5203 MUST be omitted!
+
+    sched.updateState(st);
+
+    // At t=0: initial full 0x80 (count == 4: 0x5200, 0x5201, 0x5204, 0x5205), 0x21 ("ARMED"), and 0x08
+    uint8_t f0[64] = {};
+    uint8_t f1[64] = {};
+    uint8_t f2[64] = {};
+    uint8_t f3[64] = {};
+    const size_t n0 = sched.pollNextFrame(0u, /*rx_failsafe=*/false, /*rx_armed=*/true, f0);
+    const size_t n1 = sched.pollNextFrame(0u, false, true, f1);
+    const size_t n2 = sched.pollNextFrame(0u, false, true, f2);
+    const size_t n3 = sched.pollNextFrame(0u, false, true, f3);
+    TEST_ASSERT_TRUE(n0 > 0u);
+    TEST_ASSERT_TRUE(n1 > 0u);
+    TEST_ASSERT_TRUE(n2 > 0u);
+    TEST_ASSERT_EQUAL(0u, n3);
+
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameArdupilotResp, f0[2]);
+    TEST_ASSERT_TRUE(decodeCrsfArdupilot0x80Payload(&f0[3], n0 - 4u, out_slots, &out_cnt));
+    TEST_ASSERT_EQUAL(4u, out_cnt);  // 0x5202, 0x5203, 0x520E, 0x520F omitted when 0!
+
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameFlightMode, f1[2]);
+    char mode_str[17] = {};
+    TEST_ASSERT_TRUE(decodeCrsfFlightModePayload(&f1[3], n1 - 4u, mode_str));
+    TEST_ASSERT_EQUAL_STRING("ARMED", mode_str);
+
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameBatterySensor, f2[2]);
+
+    // Rapid updates inside the 200 ms cooldown window (t=50 ms and t=120 ms):
+    // rumble_seq increments twice (1 -> 2) and sound_track changes -> MUST NOT emit before t=200 ms,
+    // and MUST NOT drop rumble_seq!
+    st.rumble_cmd = RumbleNotifyPattern::ShortTick;
+    st.rumble_seq = 1u;
+    sched.updateState(st);
+    TEST_ASSERT_EQUAL(0u, sched.pollNextFrame(50u, false, true, buf));
+
+    st.rumble_cmd = RumbleNotifyPattern::DoubleTap;
+    st.rumble_seq = 2u;
+    st.sound_playing = true;
+    st.sound_seq = 5u;
+    st.sound_bank = 2u;
+    st.sound_track = 42u;
+    st.active_effect_id = 8u;
+    st.fx_seq = 3u;
+    sched.updateState(st);
+    TEST_ASSERT_EQUAL(0u, sched.pollNextFrame(120u, false, true, buf));
+    TEST_ASSERT_EQUAL(0u, sched.pollNextFrame(199u, false, true, buf));
+
+    // At t=200 ms: window opens! Emits compact dirty-only 0x80 with ONLY 0x5204 & 0x5205 (count == 2),
+    // followed by updated 0x21 ("ARMED FX#8")!
+    const size_t nd = sched.pollNextFrame(200u, false, true, f0);
+    TEST_ASSERT_TRUE(nd > 0u);
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameArdupilotResp, f0[2]);
+    TEST_ASSERT_TRUE(decodeCrsfArdupilot0x80Payload(&f0[3], nd - 4u, out_slots, &out_cnt));
+    TEST_ASSERT_EQUAL(2u, out_cnt);
+    TEST_ASSERT_EQUAL_UINT16(TelemetryAppId::kActiveSound, out_slots[0].appid);
+    TEST_ASSERT_EQUAL_UINT16(TelemetryAppId::kActiveFxAndNotify, out_slots[1].appid);
+
+    DroidTelemetryState rx_decoded{};
+    TEST_ASSERT_EQUAL(2u, applyTelemetry0x80Slots(out_slots, out_cnt, 200u, &rx_decoded));
+    TEST_ASSERT_TRUE(rx_decoded.sound_playing);
+    TEST_ASSERT_EQUAL_UINT8(5u, rx_decoded.sound_seq);
+    TEST_ASSERT_EQUAL_UINT8(2u, rx_decoded.sound_bank);
+    TEST_ASSERT_EQUAL_UINT16(42u, rx_decoded.sound_track);
+    TEST_ASSERT_EQUAL_UINT8(8u, rx_decoded.active_effect_id);
+    TEST_ASSERT_EQUAL_UINT8(3u, rx_decoded.fx_seq);
+    TEST_ASSERT_EQUAL(RumbleNotifyPattern::DoubleTap, rx_decoded.rumble_cmd);
+    TEST_ASSERT_EQUAL_UINT8(2u, rx_decoded.rumble_seq);
+
+    const size_t nfm = sched.pollNextFrame(200u, false, true, f1);
+    TEST_ASSERT_TRUE(nfm > 0u);
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameFlightMode, f1[2]);
+    TEST_ASSERT_TRUE(decodeCrsfFlightModePayload(&f1[3], nfm - 4u, mode_str));
+    TEST_ASSERT_EQUAL_STRING("ARMED FX#8", mode_str);
+
+    // Populate voltages (25100 mV, 25000 mV, rx_vin 25200 mV) and advance to t=1000 ms (1 Hz full refresh):
+    st.battery_left.millivolts = 25100u;
+    st.battery_right.millivolts = 25000u;
+    st.rx_vin_mv = 25200u;
+    sched.updateState(st);
+
+    // Hold during 200..399 ms if checked at 350 ms; let's check directly at 1,000 ms (full 1 Hz refresh):
+    const size_t nf_1hz = sched.pollNextFrame(1000u, false, true, f0);
+    TEST_ASSERT_TRUE(nf_1hz > 0u);
+    TEST_ASSERT_TRUE(decodeCrsfArdupilot0x80Payload(&f0[3], nf_1hz - 4u, out_slots, &out_cnt));
+    TEST_ASSERT_EQUAL(6u, out_cnt);  // 0x5200, 0x5201, 0x5202, 0x5203, 0x5204, 0x5205!
+
+    applyTelemetry0x80Slots(out_slots, out_cnt, 1000u, &rx_decoded);
+    TEST_ASSERT_EQUAL_UINT16(0x001Fu, rx_decoded.online_boards_mask);
+    TEST_ASSERT_EQUAL_UINT16(25100u, rx_decoded.battery_left.millivolts);
+    TEST_ASSERT_EQUAL_UINT16(25000u, rx_decoded.battery_right.millivolts);
+    TEST_ASSERT_EQUAL_UINT16(25200u, rx_decoded.rx_vin_mv);
+    TEST_ASSERT_EQUAL_UINT8(88u, rx_decoded.battery_left.pct);
+
+    // Verify 0x08 BATTERY_SENSOR at t=1000 ms carries big-endian 25.0V (250) and min(88, 86) = 86%
+    (void)sched.pollNextFrame(1000u, false, true, f1);  // May be 0x08 (since 0x21 was @ 200 ms)
+    CrsfBatterySensor bat08{};
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameBatterySensor, f1[2]);
+    TEST_ASSERT_TRUE(decodeCrsfBatterySensorPayload(&f1[3], 8u, &bat08));
+    TEST_ASSERT_EQUAL_UINT16(250u, bat08.voltage_dv);
+    TEST_ASSERT_EQUAL_UINT8(86u, bat08.remaining_pct);
+}
+
+// Helper to build synthetic ExpressLRS 0x29 DEVICE_INFO and 0x2B PARAMETER_SETTINGS_ENTRY frames
+namespace {
+size_t buildMockDeviceInfo(uint8_t orig_addr,
+                           uint8_t dest_addr,
+                           const char* name,
+                           uint8_t field_cnt,
+                           uint8_t out_frame[64]) {
+    const size_t nlen = std::strlen(name) + 1u;
+    const size_t payload_len = 2u + nlen + 14u;
+    out_frame[0] = CrsfConst::kSyncByte;
+    out_frame[1] = static_cast<uint8_t>(1u + payload_len + 1u);
+    out_frame[2] = CrsfConst::kFrameDeviceInfo;
+    out_frame[3] = dest_addr;
+    out_frame[4] = orig_addr;
+    std::memcpy(&out_frame[5], name, nlen);
+    const size_t off = 5u + nlen;
+    std::memset(&out_frame[off], 0, 14u);
+    out_frame[off + 0] = 'E';
+    out_frame[off + 1] = 'L';
+    out_frame[off + 2] = 'R';
+    out_frame[off + 3] = 'S';
+    out_frame[off + 9] = 4u;  // v4.0.0
+    out_frame[off + 12] = field_cnt;
+    out_frame[3u + payload_len] = crc8DvbS2(&out_frame[2], 1u + payload_len);
+    return 4u + payload_len;
+}
+
+size_t buildMockTextSelectionParam(uint8_t orig_addr,
+                                   uint8_t dest_addr,
+                                   uint8_t field_id,
+                                   uint8_t chunk_idx,
+                                   const char* name,
+                                   const char* options,
+                                   uint8_t cur_val,
+                                   uint8_t out_frame[64]) {
+    uint8_t body[160] = {};
+    size_t pos = 0;
+    body[pos++] = 0u;  // parent
+    body[pos++] = CrsfConst::kParamTypeTextSelection;
+    const size_t nlen = std::strlen(name) + 1u;
+    std::memcpy(&body[pos], name, nlen);
+    pos += nlen;
+    const size_t olen = std::strlen(options) + 1u;
+    std::memcpy(&body[pos], options, olen);
+    pos += olen;
+    body[pos++] = cur_val;
+    body[pos++] = 0u;    // min
+    body[pos++] = 10u;   // max
+    body[pos++] = 0u;    // default
+    body[pos++] = '\0';  // units
+
+    // Real ExpressLRS CRSFEndpoint.cpp splits parameter bodies into <= 52-byte chunks
+    // so total wire length stays <= 64 bytes (4 header + 4 ext/field/rem + 52 data + 1 crc = 61B).
+    constexpr size_t kMaxChunkData = 52u;
+    const size_t total_chunks = (pos + kMaxChunkData - 1u) / kMaxChunkData;
+    const size_t clamped_idx = std::min<size_t>(chunk_idx, total_chunks - 1u);
+    const size_t chunk_off = clamped_idx * kMaxChunkData;
+    const size_t chunk_len = std::min<size_t>(kMaxChunkData, pos - chunk_off);
+    const uint8_t chunks_remain = static_cast<uint8_t>((total_chunks - 1u) - clamped_idx);
+
+    const size_t payload_len = 4u + chunk_len;
+    out_frame[0] = CrsfConst::kSyncByte;
+    out_frame[1] = static_cast<uint8_t>(1u + payload_len + 1u);
+    out_frame[2] = CrsfConst::kFrameParamSettingsEntry;
+    out_frame[3] = dest_addr;
+    out_frame[4] = orig_addr;
+    out_frame[5] = field_id;
+    out_frame[6] = chunks_remain;
+    std::memcpy(&out_frame[7], &body[chunk_off], chunk_len);
+    out_frame[3u + payload_len] = crc8DvbS2(&out_frame[2], 1u + payload_len);
+    return 4u + payload_len;
+}
+
+size_t buildMockCommandParam(uint8_t orig_addr,
+                             uint8_t dest_addr,
+                             uint8_t field_id,
+                             const char* name,
+                             uint8_t out_frame[64]) {
+    uint8_t body[64] = {};
+    size_t pos = 0;
+    body[pos++] = 0u;
+    body[pos++] = CrsfConst::kParamTypeCommand;
+    const size_t nlen = std::strlen(name) + 1u;
+    std::memcpy(&body[pos], name, nlen);
+    pos += nlen;
+    body[pos++] = 0u;    // lcsIdle
+    body[pos++] = 200u;  // timeout
+    body[pos++] = '\0';  // info
+
+    const size_t payload_len = 4u + pos;
+    out_frame[0] = CrsfConst::kSyncByte;
+    out_frame[1] = static_cast<uint8_t>(1u + payload_len + 1u);
+    out_frame[2] = CrsfConst::kFrameParamSettingsEntry;
+    out_frame[3] = dest_addr;
+    out_frame[4] = orig_addr;
+    out_frame[5] = field_id;
+    out_frame[6] = 0u;
+    std::memcpy(&out_frame[7], body, pos);
+    out_frame[3u + payload_len] = crc8DvbS2(&out_frame[2], 1u + payload_len);
+    return 4u + payload_len;
+}
+}  // namespace
+
+void test_elrs_boot_param_configurator_lite_rx_and_bare_bench(void) {
+    uint8_t tx_buf[64] = {};
+    uint8_t rx_buf[64] = {};
+    CrsfStreamParser parser;
+    CrsfFrameView view{};
+
+    // 1. Bare bench DevKit with NO ELRS module attached: 3 bounded pings -> ModuleAbsent, fallback Wi-Fi 0x0E
+    ElrsParamConfigurator bare_cfg;
+    R2MoteConfig lite_cfg = R2MoteConfig::defaultsForRole(BoardRole::Lite);
+    bare_cfg.start(BoardRole::Lite, lite_cfg, 0u);
+    TEST_ASSERT_EQUAL(6u, bare_cfg.poll(0u, tx_buf));     // Attempt 1
+    TEST_ASSERT_EQUAL(0u, bare_cfg.poll(100u, tx_buf));
+    TEST_ASSERT_EQUAL(6u, bare_cfg.poll(250u, tx_buf));   // Attempt 2
+    TEST_ASSERT_EQUAL(6u, bare_cfg.poll(500u, tx_buf));   // Attempt 3
+    TEST_ASSERT_EQUAL(0u, bare_cfg.poll(750u, tx_buf));   // Bounded -> ModuleAbsent!
+    TEST_ASSERT_EQUAL(ElrsParamConfigState::ModuleAbsent, bare_cfg.state());
+
+    uint8_t wifi_fb[8] = {};
+    TEST_ASSERT_EQUAL(8u, bare_cfg.buildTxWifiTriggerFrame(wifi_fb));
+    TEST_ASSERT_EQUAL_UINT8(0x0Eu, wifi_fb[5]);
+
+    // 2. R2Mote Lite attached to Stock ExpressLRS v4 Internal RX_AS_TX (0xEE):
+    //    Starts in 250Hz + Hybrid;Wide -> switches Packet Rate to 333Hz Full -> rescans Switch Mode ->
+    //    writes Full Res 12ch Mixed, Telem Ratio 1:4, Max Power 100, Dynamic Dyn, and caches Enable WiFi!
+    lite_cfg.telem_ratio = 4u;
+    lite_cfg.tx_pwr_mw = 100u;
+
+    ElrsParamConfigurator tx_cfg;
+    tx_cfg.start(BoardRole::Lite, lite_cfg, 1000u);
+    TEST_ASSERT_EQUAL(6u, tx_cfg.poll(1000u, tx_buf));
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameDevicePing, tx_buf[2]);
+
+    uint8_t mock_rate = 2u;     // Initially "250Hz" (idx 2)
+    uint8_t mock_sw = 0u;       // Initially "Hybrid" (idx 0)
+    uint8_t mock_tlm = 0u;      // Initially "Std" (idx 0)
+    uint8_t mock_pwr = 1u;      // Initially "25" (idx 1)
+    uint8_t mock_dyn = 0u;      // Initially "Off" (idx 0)
+
+    const size_t di_len = buildMockDeviceInfo(0xEEu, 0xEAu, "RadioMaster XR1", 7u, rx_buf);
+    for (size_t i = 0; i < di_len; ++i) parser.feedByte(rx_buf[i], &view);
+    size_t out_n = tx_cfg.onFrame(view, 1005u, tx_buf);
+    TEST_ASSERT_EQUAL_STRING("RadioMaster XR1", tx_cfg.deviceName());
+    TEST_ASSERT_EQUAL(8u, out_n);  // Reads field 1
+
+    uint32_t sim_ms = 1010u;
+    while (tx_cfg.isBusy() && sim_ms < 3000u) {
+        if (out_n == 8u && tx_buf[2] == CrsfConst::kFrameParamWrite) {
+            const uint8_t fid = tx_buf[5];
+            const uint8_t val = tx_buf[6];
+            if (fid == 1u) mock_sw = val;
+            if (fid == 2u) mock_rate = val;
+            if (fid == 3u) mock_tlm = val;
+            if (fid == 4u) mock_pwr = val;
+            if (fid == 5u) mock_dyn = val;
+            out_n = 0u;
+        }
+        if (out_n == 0u) {
+            sim_ms += 25u;
+            out_n = tx_cfg.poll(sim_ms, tx_buf);
+            continue;
+        }
+        if (out_n == 8u && tx_buf[2] == CrsfConst::kFrameParamRead) {
+            const uint8_t fid = tx_buf[5];
+            const uint8_t cidx = tx_buf[6];
+            size_t plen = 0u;
+            if (fid == 1u) {
+                // Switch Mode options depend on whether Packet Rate is already 333Hz Full (idx 3)!
+                const char* sw_opts = (mock_rate == 3u)
+                                          ? "Full Res 8ch;Full Res 16ch Rate/2;Full Res 12ch Mixed"
+                                          : "Hybrid;Wide";
+                plen = buildMockTextSelectionParam(0xEEu, 0xEAu, 1u, cidx, "Switch Mode", sw_opts, mock_sw, rx_buf);
+            } else if (fid == 2u) {
+                plen = buildMockTextSelectionParam(
+                    0xEEu, 0xEAu, 2u, cidx, "Packet Rate",
+                    "50Hz(-115dBm);100Hz Full(-112dBm);250Hz(-108dBm);333Hz Full(-105dBm);500Hz(-105dBm)",
+                    mock_rate, rx_buf);
+            } else if (fid == 3u) {
+                plen = buildMockTextSelectionParam(
+                    0xEEu, 0xEAu, 3u, cidx, "Telem Ratio",
+                    "Std;Off;1:128;1:64;1:32;1:16;1:8;1:4;1:2;Race",
+                    mock_tlm, rx_buf);
+            } else if (fid == 4u) {
+                plen = buildMockTextSelectionParam(
+                    0xEEu, 0xEAu, 4u, cidx, "Max Power", "10;25;50;100", mock_pwr, rx_buf);
+            } else if (fid == 5u) {
+                plen = buildMockTextSelectionParam(
+                    0xEEu, 0xEAu, 5u, cidx, "Dynamic", "Off;Dyn;AUX9;AUX10", mock_dyn, rx_buf);
+            } else if (fid == 6u) {
+                // Must NOT pick Enable Rx WiFi!
+                plen = buildMockCommandParam(0xEEu, 0xEAu, 6u, "Enable Rx WiFi", rx_buf);
+            } else if (fid == 7u) {
+                plen = buildMockCommandParam(0xEEu, 0xEAu, 7u, "Enable WiFi", rx_buf);
+            }
+            for (size_t i = 0; i < plen; ++i) parser.feedByte(rx_buf[i], &view);
+            sim_ms += 5u;
+            out_n = tx_cfg.onFrame(view, sim_ms, tx_buf);
+        }
+    }
+
+    TEST_ASSERT_EQUAL(ElrsParamConfigState::Completed, tx_cfg.state());
+    TEST_ASSERT_EQUAL_UINT8(3u, mock_rate);  // "333Hz Full(-105dBm)"
+    TEST_ASSERT_EQUAL_UINT8(2u, mock_sw);    // "Full Res 12ch Mixed" (enforced on pass 2!)
+    TEST_ASSERT_EQUAL_UINT8(7u, mock_tlm);   // "1:4"
+    TEST_ASSERT_EQUAL_UINT8(3u, mock_pwr);   // "100" mW
+    TEST_ASSERT_EQUAL_UINT8(1u, mock_dyn);   // "Dyn"
+    TEST_ASSERT_EQUAL_UINT8(7u, tx_cfg.discoveredWifiFieldId());  // Picked "Enable WiFi" (7), NOT Rx WiFi (6)!
+
+    uint8_t wifi_disc[8] = {};
+    TEST_ASSERT_EQUAL(8u, tx_cfg.buildTxWifiTriggerFrame(wifi_disc));
+    TEST_ASSERT_EQUAL_UINT8(7u, wifi_disc[5]);
+
+    // 3. R2Mote RX attached to Stock ExpressLRS v4 Receiver (0xEC): enforces Failsafe Mode = "No Pulses"
+    ElrsParamConfigurator rx_cfg;
+    rx_cfg.start(BoardRole::Rx, R2MoteConfig::defaultsForRole(BoardRole::Rx), 5000u);
+    TEST_ASSERT_EQUAL(6u, rx_cfg.poll(5000u, tx_buf));
+    TEST_ASSERT_EQUAL_UINT8(0xECu, tx_buf[3]);
+
+    const size_t rx_di_len = buildMockDeviceInfo(0xECu, 0xC8u, "RadioMaster RP3 V2", 1u, rx_buf);
+    for (size_t i = 0; i < rx_di_len; ++i) parser.feedByte(rx_buf[i], &view);
+    out_n = rx_cfg.onFrame(view, 5005u, tx_buf);
+    TEST_ASSERT_EQUAL(8u, out_n);
+
+    const size_t fs_len = buildMockTextSelectionParam(
+        0xECu, 0xC8u, 1u, 0u, "Failsafe Mode", "No Pulses;Last Pos;Set Pos", /*cur_val=*/1u, rx_buf);
+    for (size_t i = 0; i < fs_len; ++i) parser.feedByte(rx_buf[i], &view);
+    out_n = rx_cfg.onFrame(view, 5010u, tx_buf);
+    TEST_ASSERT_EQUAL(8u, out_n);
+    TEST_ASSERT_EQUAL_UINT8(CrsfConst::kFrameParamWrite, tx_buf[2]);
+    TEST_ASSERT_EQUAL_UINT8(0xECu, tx_buf[3]);
+    TEST_ASSERT_EQUAL_UINT8(1u, tx_buf[5]);
+    TEST_ASSERT_EQUAL_UINT8(0u, tx_buf[6]);  // "No Pulses" = index 0!
+    TEST_ASSERT_EQUAL(ElrsParamConfigState::Completed, rx_cfg.state());
+}
+
+void test_rumble_engine_categories_toggles_rate_cap_and_zero_sound_fx(void) {
+    struct RecordedCmd {
+        uint32_t ms;
+        uint8_t weak;
+        uint8_t strong;
+        uint16_t dur;
+    };
+    std::vector<RecordedCmd> history;
+    uint32_t cur_now = 0;
+
+    auto cb = +[](uint8_t w, uint8_t s, uint16_t d, void* ctx) -> bool {
+        auto* pair = static_cast<std::pair<uint32_t*, std::vector<RecordedCmd>*>*>(ctx);
+        pair->second->push_back({*pair->first, w, s, d});
+        return true;
+    };
+    std::pair<uint32_t*, std::vector<RecordedCmd>*> cb_ctx{&cur_now, &history};
+
+    RumbleEngine rmb;
+    rmb.reset();
+    R2MoteConfig cfg = R2MoteConfig::defaultsForRole(BoardRole::Lite);
+
+    RumbleInputSnapshot in{};
+    in.gamepad_connected = true;
+    in.gamepad_battery_pct = 255u;  // Unknown -> MUST NOT trigger OperatorLowBattery!
+    in.lite_power_rail_mv = 0u;     // USB-only < 1000 mV -> 0% MUST NOT trigger OperatorLowBattery!
+    in.lite_battery_pct = 0u;
+    in.rf_linked = false;
+    in.telemetry_valid = false;
+
+#if defined(R2MOTE_ENABLE_RUMBLE) && (R2MOTE_ENABLE_RUMBLE == 0)
+    // Compile-time -DR2MOTE_ENABLE_RUMBLE=0 MUST produce complete silence across all events!
+    in.rf_linked = true;
+    for (cur_now = 0; cur_now <= 2000; cur_now += 10) {
+        TEST_ASSERT_FALSE(rmb.tick(cur_now, cfg, in, cb, &cb_ctx));
+    }
+    in.rf_linked = false;
+    in.gamepad_battery_pct = 15u;
+    in.telemetry_valid = true;
+    in.telemetry.status_flags = (2u << 3);
+    for (cur_now = 2010; cur_now <= 4000; cur_now += 10) {
+        TEST_ASSERT_FALSE(rmb.tick(cur_now, cfg, in, cb, &cb_ctx));
+    }
+    TEST_ASSERT_EQUAL(0u, history.size());
+#else
+    // 0. Unknown pad battery (255) and USB-only rail (<1000 mV, 0%) produce ZERO false rumble
+    for (cur_now = 0; cur_now <= 200; cur_now += 10) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(0u, history.size());
+
+    // 1. LinkReady (rmb_ready): false -> true transition of (gamepad_connected && rf_linked)
+    //    -> 1 x 150 ms Weak (180, 0, 150)
+    in.rf_linked = true;
+    cur_now = 300;
+    rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    TEST_ASSERT_EQUAL(1u, history.size());
+    TEST_ASSERT_EQUAL_UINT8(180u, history[0].weak);
+    TEST_ASSERT_EQUAL_UINT8(0u, history[0].strong);
+    TEST_ASSERT_EQUAL_UINT16(150u, history[0].dur);
+
+    for (cur_now = 310; cur_now <= 600; cur_now += 10) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(1u, history.size());
+
+    // 2. Initial telemetry sync guard + STRICT ZERO vibration on sound_seq / fx_seq changes!
+    history.clear();
+    in.telemetry_valid = true;
+    in.telemetry.last_update_ms = 610;
+    in.telemetry.rumble_cmd = RumbleNotifyPattern::Critical;
+    in.telemetry.rumble_seq = 9u;  // Non-zero pre-existing seq on boot sync MUST NOT phantom-rumble!
+    cur_now = 610;
+    rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    TEST_ASSERT_EQUAL(0u, history.size());
+
+    // Hammer sound_playing, sound_seq, sound_bank, sound_track (0x5204) and active_effect_id, fx_seq (0x5205)
+    // 500 times -> MUST produce ZERO motor commands!
+    for (uint32_t step = 0; step < 500u; ++step) {
+        cur_now += 5u;
+        in.telemetry.last_update_ms = cur_now;
+        in.telemetry.sound_playing = (step & 1u) != 0u;
+        in.telemetry.sound_seq = static_cast<uint8_t>(step & 0x7Fu);
+        in.telemetry.sound_bank = static_cast<uint8_t>((step % 5u) + 1u);
+        in.telemetry.sound_track = static_cast<uint16_t>(step + 1u);
+        in.telemetry.active_effect_id = static_cast<uint8_t>((step % 11u) + 1u);
+        in.telemetry.fx_seq = static_cast<uint8_t>(step & 0xFFu);
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(0u, history.size());
+
+    // 3. Explicit DroidNotify (rmb_notify) when rumble_seq advances:
+    //    DoubleTap -> 2 x 80 ms Weak (80 ms ON, 70 ms OFF -> 150 ms apart)
+    in.telemetry.rumble_cmd = RumbleNotifyPattern::DoubleTap;
+    in.telemetry.rumble_seq = 10u;
+    for (uint32_t end_t = cur_now + 400u; cur_now <= end_t; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(2u, history.size());
+    TEST_ASSERT_EQUAL_UINT16(80u, history[0].dur);
+    TEST_ASSERT_EQUAL_UINT16(80u, history[1].dur);
+    TEST_ASSERT_EQUAL_UINT32(150u, history[1].ms - history[0].ms);
+
+    // Toggle rmb_notify = 0 -> advancing rumble_seq produces 0 commands!
+    history.clear();
+    cfg.rmb_notify = 0u;
+    in.telemetry.rumble_cmd = RumbleNotifyPattern::Warning;
+    in.telemetry.rumble_seq = 11u;
+    for (uint32_t end_t = cur_now + 400u; cur_now <= end_t; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(0u, history.size());
+    cfg.rmb_notify = 1u;
+
+    // 4. OperatorLowBattery (rmb_op_bat): <25% (<=24%) -> Strong 200 ms -> Weak 200 ms sweep,
+    //    again at <20% (<=19%), and hysteresis reset above 30% (>30%)!
+    in.gamepad_battery_pct = 24u;
+    for (uint32_t end_t = cur_now + 500u; cur_now <= end_t; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(2u, history.size());
+    TEST_ASSERT_EQUAL_UINT8(230u, history[0].strong);
+    TEST_ASSERT_EQUAL_UINT16(200u, history[0].dur);
+    TEST_ASSERT_EQUAL_UINT8(180u, history[1].weak);
+    TEST_ASSERT_EQUAL_UINT16(200u, history[1].dur);
+
+    // Staying at 22% does not re-fire; crossing <=19% fires once more!
+    history.clear();
+    in.gamepad_battery_pct = 22u;
+    for (uint32_t end_t = cur_now + 300u; cur_now <= end_t; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(0u, history.size());
+
+    in.gamepad_battery_pct = 19u;
+    for (uint32_t end_t = cur_now + 500u; cur_now <= end_t; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(2u, history.size());
+
+    // Hysteresis: 28% (<=30%) does NOT reset, 31% (>30%) resets so 24% warns again!
+    history.clear();
+    in.gamepad_battery_pct = 28u;
+    rmb.tick(cur_now += 10u, cfg, in, cb, &cb_ctx);
+    in.gamepad_battery_pct = 24u;
+    rmb.tick(cur_now += 10u, cfg, in, cb, &cb_ctx);
+    TEST_ASSERT_EQUAL(0u, history.size());
+
+    in.gamepad_battery_pct = 31u;
+    rmb.tick(cur_now += 10u, cfg, in, cb, &cb_ctx);
+    in.gamepad_battery_pct = 24u;
+    for (uint32_t end_t = cur_now + 500u; cur_now <= end_t; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(2u, history.size());
+    in.gamepad_battery_pct = 80u;
+    rmb.tick(cur_now += 10u, cfg, in, cb, &cb_ctx);
+
+    // 5. RfFailsafe (rmb_failsafe): 3 x 120 ms Weak on rf_linked true -> false, repeating at +5,000 ms!
+    history.clear();
+    const uint32_t drop_ms = cur_now + 100u;
+    in.rf_linked = false;
+    for (cur_now = drop_ms; cur_now < drop_ms + 5600u; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    // Burst 1 (3 pulses @ drop_ms, +200, +400) + Burst 2 at drop_ms + 5,000 ms (3 pulses) = 6 pulses!
+    TEST_ASSERT_EQUAL(6u, history.size());
+    TEST_ASSERT_EQUAL_UINT32(drop_ms, history[0].ms);
+    TEST_ASSERT_EQUAL_UINT32(drop_ms + 200u, history[1].ms);
+    TEST_ASSERT_EQUAL_UINT32(drop_ms + 400u, history[2].ms);
+    TEST_ASSERT_EQUAL_UINT32(drop_ms + 5000u, history[3].ms);
+
+    // 6. <= 10 Hz (>= 100 ms) strict rate cap on preemption + DroidAlarm Warning (2x400) & Critical (3x400):
+    history.clear();
+    in.rf_linked = true;  // Triggers LinkReady at cur_now!
+    cur_now += 200u;
+    rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    TEST_ASSERT_EQUAL(1u, history.size());
+    const uint32_t lr_ms = cur_now;
+
+    // 20 ms later, DroidAlarm Critical preempts LinkReady -> MUST wait until lr_ms + 100 ms!
+    cur_now = lr_ms + 20u;
+    in.telemetry.status_flags = (2u << 3);  // alarm_level = 2 (Critical -> 3 x 400 ms Strong)
+    for (; cur_now <= lr_ms + 1800u; cur_now += 10u) {
+        rmb.tick(cur_now, cfg, in, cb, &cb_ctx);
+    }
+    TEST_ASSERT_EQUAL(4u, history.size());  // 1 LinkReady + 3 Critical Strong pulses
+    for (size_t i = 1; i < history.size(); ++i) {
+        TEST_ASSERT_TRUE(history[i].ms - history[i - 1].ms >= 100u);
+    }
+    TEST_ASSERT_EQUAL_UINT8(230u, history[1].strong);
+    TEST_ASSERT_EQUAL_UINT16(400u, history[1].dur);
+#endif
+}
+
+void test_crsf_link_engine_end_to_end_and_status_telemetry_json(void) {
+    CrsfLinkEngine lite_link;
+    CrsfLinkEngine rx_link;
+    const R2MoteConfig lite_cfg = R2MoteConfig::defaultsForRole(BoardRole::Lite);
+    const R2MoteConfig rx_cfg = R2MoteConfig::defaultsForRole(BoardRole::Rx);
+
+    lite_link.init(BoardRole::Lite, lite_cfg, 0u);
+    rx_link.init(BoardRole::Rx, rx_cfg, 0u);
+
+    // Pipe Lite 333 Hz 0x16 uplink -> RX, verifying rising-edge clicks & <250 ms Hop-2 failsafe
+    struct WireCapture {
+        std::vector<uint8_t> bytes;
+    } lite_out, rx_out;
+
+    auto cap_cb = +[](const uint8_t* data, size_t len, void* ctx) {
+        auto* w = static_cast<WireCapture*>(ctx);
+        w->bytes.insert(w->bytes.end(), data, data + len);
+    };
+
+    GamepadState gp{};
+    gp.connected = true;
+    gp.armed = true;
+    gp.lx = 16000;
+    gp.lt = 512;
+    gp.buttons = static_cast<uint16_t>(R2Btn::Menu | R2Btn::A);
+    gp.battery_pct = 74;
+
+    lite_out.bytes.clear();
+    lite_link.tick(1000u, &gp, nullptr, cap_cb, &lite_out);
+    rx_link.feedRxBytes(lite_out.bytes.data(), lite_out.bytes.size(), 1000u);
+
+    CrsfRxControlSnapshot snap = rx_link.getRxControlSnapshot(1002u, /*consume_clicks=*/true);
+    TEST_ASSERT_FALSE(snap.failsafe_active);
+    TEST_ASSERT_TRUE(snap.gamepad.armed);
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::Menu | R2Btn::A, snap.gamepad.buttons);
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::Menu | R2Btn::A, snap.gamepad.clicked_buttons);
+    TEST_ASSERT_EQUAL_UINT8(74u, snap.gamepad.battery_pct);
+
+    // Second read while held -> clicked_buttons cleared!
+    snap = rx_link.getRxControlSnapshot(1005u, /*consume_clicks=*/true);
+    TEST_ASSERT_EQUAL_UINT16(0u, snap.gamepad.clicked_buttons);
+
+    // Stop sending 0x16 frames (ELRS No Pulses) beyond fs_timeout_ms (250 ms) -> RX trips failsafe!
+    TEST_ASSERT_FALSE(rx_link.rxFailsafeActive(1250u));
+    snap = rx_link.getRxControlSnapshot(1251u, /*consume_clicks=*/true);
+    TEST_ASSERT_TRUE(snap.failsafe_active);
+    TEST_ASSERT_FALSE(snap.gamepad.armed);
+    TEST_ASSERT_EQUAL_INT16(0, snap.gamepad.lx);
+    TEST_ASSERT_EQUAL_UINT16(0u, snap.gamepad.buttons);
+
+    // Pipe RX downlink telemetry (0x80 + 0x21 + 0x08) -> Lite -> serializeStatusJson ("telemetry")
+    DroidTelemetryState dt{};
+    dt.online_boards_mask = 0x001Bu;
+    dt.status_flags = 0x01u;
+    dt.battery_left = {true, 2u, 85u, 25100u};
+    dt.battery_right = {true, 2u, 84u, 25050u};
+    dt.rx_vin_mv = 25200u;
+    dt.active_effect_id = 8u;
+    dt.fx_seq = 4u;
+    dt.sound_playing = true;
+    dt.sound_seq = 12u;
+    dt.sound_bank = 2u;
+    dt.sound_track = 42u;
+    std::snprintf(dt.flight_mode_label, sizeof(dt.flight_mode_label), "%s", "ARMED FX#8");
+
+    rx_link.setRxDroidTelemetry(dt);
+    rx_out.bytes.clear();
+    rx_link.tick(2000u, nullptr, nullptr, cap_cb, &rx_out);
+    lite_link.feedRxBytes(rx_out.bytes.data(), rx_out.bytes.size(), 2010u);
+
+    SystemHealthState health{};
+    health.role = BoardRole::Lite;
+    health.uptime_ms = 2055u;
+    health.rf_linked = true;
+    health.rf_lq_pct = 98u;
+    health.rf_rssi_dbm = -47;
+    health.telemetry = lite_link.telemetry();
+
+    char status_json[kProtocolJsonBufSize] = {};
+    const size_t jlen = serializeStatusJson(health, status_json, sizeof(status_json), "GET_STATUS", 99);
+    TEST_ASSERT_TRUE(jlen > 0u && jlen + 32u < sizeof(status_json));
+    TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"rf_linked\":true,\"rf_lq_pct\":98,\"rf_rssi_dbm\":-47"));
+    TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"telemetry\":{\"online_boards_mask\":27"));
+    TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"rx_vin_mv\":25200"));
+    TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"battery_left\":{\"present\":true,\"level\":2,\"pct\":85,\"mv\":25100}"));
+    TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"active_effect_id\":8"));
+    TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"sound_playing\":true,\"sound_seq\":12,\"sound_bank\":2,\"sound_track\":42"));
+    TEST_ASSERT_NOT_NULL(std::strstr(status_json, "\"flight_mode_label\":\"ARMED FX#8\",\"age_ms\":45}"));
+}
+
 }  // namespace
 
 int main(int /*argc*/, char** /*argv*/) {
@@ -876,5 +1769,11 @@ int main(int /*argc*/, char** /*argv*/) {
     RUN_TEST(test_gamepad_battery_normalization);
     RUN_TEST(test_convention_lock_allowlist_and_pair_window);
     RUN_TEST(test_hop1_freshness_watchdog_anti_lurch_and_clicks);
+    RUN_TEST(test_crsf_0x16_ota8_roundtrip_and_exhaustive_65536_buttons);
+    RUN_TEST(test_crsf_stream_parser_noise_resync_and_link_stats);
+    RUN_TEST(test_crsf_0x80_dirty_slot_rate_limiter_and_0x08_0x21_companions);
+    RUN_TEST(test_elrs_boot_param_configurator_lite_rx_and_bare_bench);
+    RUN_TEST(test_rumble_engine_categories_toggles_rate_cap_and_zero_sound_fx);
+    RUN_TEST(test_crsf_link_engine_end_to_end_and_status_telemetry_json);
     return UNITY_END();
 }

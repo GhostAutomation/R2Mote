@@ -54,8 +54,15 @@ void runMaintenanceLoop(r2mote::SystemHealthState* health) {
             if (hal::sampleAdcPwr(&adc)) {
                 health->power_rail_mv = adc.rail_mv;
                 health->lite_battery_pct = adc.lite_battery_pct;
+                hal::notifyElrsPowerRail(adc.rail_mv, adc.lite_battery_pct);
             }
         }
+
+        // Non-blocking UART1 parameter discovery & link telemetry in Maintenance Mode
+        hal::pollElrsManagementInMaintenance(now, hal::getActiveConfig());
+        hal::syncElrsHealthSnapshot(now, health);
+        health->armed = false;
+        health->failsafe_active = true;
 
         hal::setStatusLedLevel(led.evaluate(now));
         hal::pollWebSerialUart0(*health);
@@ -102,12 +109,18 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
             if (hal::sampleAdcPwr(&adc)) {
                 health->power_rail_mv = adc.rail_mv;
                 health->lite_battery_pct = adc.lite_battery_pct;
+                hal::notifyElrsPowerRail(adc.rail_mv, adc.lite_battery_pct);
             }
         }
 
+#ifdef R2MOTE_ROLE_LITE
         // Sample non-consuming Hop-1 gamepad state & Convention Lock pairing window on R2Mote Lite
         health->gamepad = hal::getLatestGamepadState(now, /*consume_clicks=*/false);
         health->pairing_active = hal::isGamepadPairingActive();
+#endif
+
+        // Synchronize CPU1 333 Hz CRSF link stats, DroidTelemetryState, and RX decoded RC snapshot
+        hal::syncElrsHealthSnapshot(now, health);
 
 #ifdef R2MOTE_ROLE_LITE
         // System driving arming requires BOTH fresh anti-lurch-verified Hop-1 gamepad link AND
@@ -187,11 +200,12 @@ extern "C" void app_main(void) {
     if (s_health.adc_ready && hal::sampleAdcPwr(&initial_adc)) {
         s_health.power_rail_mv = initial_adc.rail_mv;
         s_health.lite_battery_pct = initial_adc.lite_battery_pct;
+        hal::notifyElrsPowerRail(initial_adc.rail_mv, initial_adc.lite_battery_pct);
     }
 
     // 4. Non-blocking UART0 WebSerial + role UART1 CRSF link check
     const bool uart0_ok = hal::initWebSerialUart0(115200u);
-    const bool uart1_ok = hal::initElrsUart1(420000u);
+    const bool uart1_ok = hal::initElrsUart1(CrsfConst::kBaudRate);
 
     // Disabled optional peripherals (disp_type == 0, serial_mode == 0, pwm_en_mask == 0)
     // intentionally instantiate nothing here, consuming 0 B of idle heap/RAM.
@@ -222,11 +236,12 @@ extern "C" void app_main(void) {
     } else {
         // Normal Driving Mode path (0 B Wi-Fi initialized):
         //   - CPU0: Bluepad32 + BTstack Dual-Mode (BR/EDR + BLE) wireless gamepad stack (Lite only)
-        //   - CPU1: Supervisor, WebSerial, and (#15/#16) CRSF/CAN real-time tasks
+        //   - CPU1: 333 Hz (3 ms) CRSF link + Rumble Engine task (priority 6) & Supervisor/WebSerial (priority 3)
         (void)hal::startWirelessGamepadStackCpu0(cfg);
+        (void)hal::startElrsCrsfLinkTaskCpu1(cfg);
         if (xTaskCreatePinnedToCore(&supervisorCpu1Task,
                                     "r2m_sup_c1",
-                                    6144,
+                                    8192,
                                     &s_health,
                                     3,
                                     &s_supervisor_task,

@@ -74,6 +74,7 @@ void refreshLiveStatusSnapshot(SystemHealthState* st) {
     if (sampleAdcPwr(&adc)) {
         st->power_rail_mv = adc.rail_mv;
         st->lite_battery_pct = adc.lite_battery_pct;
+        notifyElrsPowerRail(adc.rail_mv, adc.lite_battery_pct);
     }
     st->btn_bind_wifi_pressed = readBindWifiButtonPressed();
     st->btn_pair_pressed = readPairButtonPressed();
@@ -83,7 +84,10 @@ void refreshLiveStatusSnapshot(SystemHealthState* st) {
     const uint32_t now = millis32();
     st->uptime_ms = now;
     st->maintenance_idle_remaining_ms = getMaintenanceIdleRemainingMs(now);
+#ifdef R2MOTE_ROLE_LITE
     st->gamepad = getLatestGamepadState(now, /*consume_clicks=*/false);
+#endif
+    syncElrsHealthSnapshot(now, st);
 }
 
 esp_err_t handleRootGet(httpd_req_t* req) {
@@ -162,6 +166,7 @@ esp_err_t handleApiConfigPost(httpd_req_t* req) {
         return sendJsonResponse(req, "500 Internal Server Error",
                                 "{\"ok\":false,\"error\":\"nvs_commit_failed\"}");
     }
+    notifyElrsConfigUpdated(updated);
 
     char json[kProtocolJsonBufSize] = {};
     serializeConfigEnvelopeJson(updated, json, sizeof(json));
@@ -547,7 +552,7 @@ bool startMdnsResponder() {
 bool startHttpServer() {
     httpd_config_t http_cfg = HTTPD_DEFAULT_CONFIG();
     http_cfg.server_port = 80;
-    http_cfg.stack_size = 8192;
+    http_cfg.stack_size = 10240;
     http_cfg.max_uri_handlers = 12;
     http_cfg.lru_purge_enable = true;
     http_cfg.uri_match_fn = httpd_uri_match_wildcard;

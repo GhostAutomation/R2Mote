@@ -22,13 +22,16 @@ size_t s_line_len = 0;
 bool s_line_overflow = false;
 
 void processCompletedLine(const char* line, const SystemHealthState& current_status) {
-    ProtocolDispatchContext ctx{};
-    populateFirmwareInfo(current_status.mode, &ctx.info);
-    ctx.current_config = getActiveConfig();
-    ctx.status = current_status;
+    static ProtocolDispatchContext s_ctx{};
+    static ProtocolDispatchResult s_res{};
 
-    ProtocolDispatchResult res{};
-    dispatchWebSerialLine(line, ctx, &res);
+    s_ctx = ProtocolDispatchContext{};
+    populateFirmwareInfo(current_status.mode, &s_ctx.info);
+    s_ctx.current_config = getActiveConfig();
+    s_ctx.status = current_status;
+
+    dispatchWebSerialLine(line, s_ctx, &s_res);
+    ProtocolDispatchResult& res = s_res;
     if (!res.handled) {
         return;
     }
@@ -43,8 +46,9 @@ void processCompletedLine(const char* line, const SystemHealthState& current_sta
             }
             return;
         }
-        // Apply deadzone, axis inversion, and Convention Lock allowlist live on CPU0
+        // Apply deadzone, axis inversion, Convention Lock, rumble toggles, & ELRS params live
         notifyGamepadConfigUpdated(res.updated_config);
+        notifyElrsConfigUpdated(res.updated_config);
     }
 
     if (res.ok && res.action == ProtocolAction::TriggerElrsWifi) {

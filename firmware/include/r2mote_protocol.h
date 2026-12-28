@@ -13,8 +13,8 @@
 namespace r2mote {
 
 constexpr const char kWebSerialFramePrefix[] = "R2MOTE:";
-constexpr size_t kWebSerialMaxLineLen        = 1536u;
-constexpr size_t kProtocolJsonBufSize        = 1536u;
+constexpr size_t kWebSerialMaxLineLen        = 2048u;
+constexpr size_t kProtocolJsonBufSize        = 2048u;
 
 enum class ProtocolAction : uint8_t {
     None                 = 0,
