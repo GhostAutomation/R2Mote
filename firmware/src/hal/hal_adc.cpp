@@ -17,11 +17,7 @@ constexpr const char* kTag = "r2mote_adc";
 static_assert(PIN_ADC_PWR == 34, "PIN_ADC_PWR must be GPIO34 (ADC1_CH6)");
 constexpr adc_channel_t kAdcPwrChannel = ADC_CHANNEL_6;
 
-#ifdef ADC_ATTEN_DB_12
 constexpr adc_atten_t kAdcPwrAtten = ADC_ATTEN_DB_12;
-#else
-constexpr adc_atten_t kAdcPwrAtten = ADC_ATTEN_DB_11;
-#endif
 
 adc_oneshot_unit_handle_t s_adc_handle = nullptr;
 adc_cali_handle_t s_cali_handle = nullptr;

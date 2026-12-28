@@ -1,5 +1,6 @@
 #include "hal/hal_nvs.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "esp_err.h"
