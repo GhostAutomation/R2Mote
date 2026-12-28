@@ -96,10 +96,13 @@ constexpr uint32_t Create     = View;
 constexpr uint32_t Menu       = (1u << 13);
 constexpr uint32_t Start      = Menu;
 constexpr uint32_t Options    = Menu;
-constexpr uint32_t Guide      = (1u << 14);
-constexpr uint32_t Xbox       = Guide;
-constexpr uint32_t PS         = Guide;
-constexpr uint32_t AuxShare   = (1u << 15);
+constexpr uint32_t Guide       = (1u << 14);
+constexpr uint32_t Xbox        = Guide;
+constexpr uint32_t PlayStation = Guide;
+#ifndef PS
+constexpr uint32_t PS          = Guide;
+#endif
+constexpr uint32_t AuxShare    = (1u << 15);
 // Bits 16..17 used by R2MoteDroid Schmitt-digitized triggers (ADR 0006)
 constexpr uint32_t LT         = (1u << 16);
 constexpr uint32_t L2         = LT;
