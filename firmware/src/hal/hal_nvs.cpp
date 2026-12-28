@@ -1,6 +1,6 @@
 #include "hal/hal_nvs.h"
 
-#include <cstdio>
+#include <algorithm>
 #include <cstring>
 
 #include "esp_err.h"
@@ -40,13 +40,19 @@ void readU16OrKeep(nvs_handle_t h, const char* key, uint16_t* dst) {
 }
 
 void readStrOrKeep(nvs_handle_t h, const char* key, char* dst, size_t dst_cap) {
+    if (dst == nullptr || dst_cap == 0u) {
+        return;
+    }
     size_t len = dst_cap;
     char tmp[68] = {};
     if (len > sizeof(tmp)) {
         len = sizeof(tmp);
     }
     if (nvs_get_str(h, key, tmp, &len) == ESP_OK) {
-        std::snprintf(dst, dst_cap, "%s", tmp);
+        tmp[sizeof(tmp) - 1u] = '\0';
+        const size_t copy_n = std::min(std::strlen(tmp), dst_cap - 1u);
+        std::memcpy(dst, tmp, copy_n);
+        dst[copy_n] = '\0';
     }
 }
 

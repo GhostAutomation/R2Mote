@@ -161,7 +161,9 @@ void populateFirmwareInfo(OperatingMode mode, FirmwareInfoSnapshot* out_info) {
     const esp_partition_t* running = esp_ota_get_running_partition();
     if (running != nullptr) {
         std::snprintf(out_info->running_partition, sizeof(out_info->running_partition),
-                      "%s", running->label);
+                      "%.*s",
+                      static_cast<int>(sizeof(out_info->running_partition) - 1u),
+                      running->label);
         out_info->running_partition_addr = running->address;
         out_info->running_partition_size = running->size;
     }
@@ -169,7 +171,9 @@ void populateFirmwareInfo(OperatingMode mode, FirmwareInfoSnapshot* out_info) {
     const esp_partition_t* next_ota = esp_ota_get_next_update_partition(nullptr);
     if (next_ota != nullptr) {
         std::snprintf(out_info->next_ota_partition, sizeof(out_info->next_ota_partition),
-                      "%s", next_ota->label);
+                      "%.*s",
+                      static_cast<int>(sizeof(out_info->next_ota_partition) - 1u),
+                      next_ota->label);
     }
 
     esp_efuse_mac_get_default(out_info->mac);
