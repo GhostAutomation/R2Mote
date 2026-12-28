@@ -5,6 +5,7 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "hal/hal_elrs_uart.h"
+#include "hal/hal_gamepad_lite.h"
 #include "hal/hal_nvs.h"
 #include "hal/hal_ota_boot.h"
 #include "pins_common.h"
@@ -42,10 +43,16 @@ void processCompletedLine(const char* line, const SystemHealthState& current_sta
             }
             return;
         }
+        // Apply deadzone, axis inversion, and Convention Lock allowlist live on CPU0
+        notifyGamepadConfigUpdated(res.updated_config);
     }
 
     if (res.ok && res.action == ProtocolAction::TriggerElrsWifi) {
         triggerElrsTxWifiMode();
+    }
+
+    if (res.ok && res.action == ProtocolAction::TestRumble) {
+        (void)triggerGamepadRumble(res.rumble_weak, res.rumble_strong, res.rumble_duration_ms);
     }
 
     uart_write_bytes(kWebSerialPort, res.framed_line, std::strlen(res.framed_line));
@@ -72,6 +79,7 @@ void processCompletedLine(const char* line, const SystemHealthState& current_sta
         case ProtocolAction::None:
         case ProtocolAction::SaveConfig:
         case ProtocolAction::TriggerElrsWifi:
+        case ProtocolAction::TestRumble:
             break;
     }
 }

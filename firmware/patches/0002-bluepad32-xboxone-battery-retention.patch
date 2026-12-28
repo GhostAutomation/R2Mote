@@ -1,0 +1,90 @@
+--- a/bluepad32/src/components/bluepad32/parser/uni_hid_parser_xboxone.c
++++ b/bluepad32/src/components/bluepad32/parser/uni_hid_parser_xboxone.c
+@@ -84,14 +84,40 @@
+ } __attribute__((packed));
+ 
+ // xboxone_instance_t represents data used by the Xbox driver instance.
++// R2MOTE_BLUEPAD32_PATCH_V1: Retain asynchronous 0x03/0x04 BR/EDR and 0x180F BLE battery level
+ typedef struct xboxone_instance_s {
+     enum xboxone_firmware version;
++    uint8_t cached_battery;
++    bool has_battery;
+ } xboxone_instance_t;
+ 
+ _Static_assert(sizeof(xboxone_instance_t) < HID_DEVICE_MAX_PARSER_DATA, "Xbox one instance too big");
+ 
+ static xboxone_instance_t* get_xboxone_instance(uni_hid_device_t* d) {
+     return (xboxone_instance_t*)&d->parser_data[0];
++}
++
++static void r2mote_xboxone_record_battery(uni_hid_device_t* d, int32_t value) {
++    xboxone_instance_t* ins = get_xboxone_instance(d);
++    uint8_t scaled = 255u;
++    if ((value & 0xF0) == 0x80) {
++        // Xbox One BR/EDR battery status bitfield (bit7=online, bits[3:2]=mode, bits[1:0]=bars)
++        uint8_t mode = (uint8_t)((value >> 2) & 0x03);
++        uint8_t bars = (uint8_t)(value & 0x03);
++        if (mode == 0u) {
++            scaled = 254u;
++        } else {
++            static const uint8_t kBarMap[4] = {13u, 84u, 168u, 254u};
++            scaled = kBarMap[bars];
++        }
++    } else if (value >= 0 && value <= 254) {
++        scaled = (uint8_t)value;
++    }
++    if (scaled != 255u) {
++        ins->cached_battery = scaled;
++        ins->has_battery = true;
++        d->controller.battery = scaled;
++    }
+ }
+ 
+ static uni_rumble_result_t xboxone_stop_rumble_now(struct uni_hid_device_s* d) {
+@@ -238,7 +264,7 @@
+         case HID_USAGE_PAGE_GENERIC_DEVICE_CONTROLS:
+             switch (usage) {
+                 case HID_USAGE_BATTERY_STRENGTH:
+-                    ctl->battery = value;
++                    r2mote_xboxone_record_battery(d, value);
+                     break;
+                 default:
+                     logi("Xbox: Unsupported page: 0x%04x, usage: 0x%04x, value=0x%x\n", usage_page, usage, value);
+@@ -389,7 +415,7 @@
+         case HID_USAGE_PAGE_GENERIC_DEVICE_CONTROLS:
+             switch (usage) {
+                 case HID_USAGE_BATTERY_STRENGTH:
+-                    ctl->battery = value;
++                    r2mote_xboxone_record_battery(d, value);
+                     break;
+                 default:
+                     logi("Xbox: Unsupported page: 0x%04x, usage: 0x%04x, value=0x%x\n", usage_page, usage, value);
+@@ -513,6 +539,11 @@
+ void uni_hid_parser_xboxone_setup(uni_hid_device_t* d) {
+     xboxone_instance_t* ins = get_xboxone_instance(d);
+     memset(ins, 0, sizeof(*ins));
++    ins->cached_battery = 255u;
++    ins->has_battery = false;
++    if (d->controller.battery == 0u) {
++        d->controller.battery = 255u;
++    }
+     uni_hid_parser_rumble_init(d, xboxone_start_rumble_now, xboxone_stop_rumble_now);
+ 
+     // FIXME: Parse HID descriptor and see if it supports 0xf buttons. Checking
+@@ -533,9 +564,15 @@
+ }
+ 
+ void uni_hid_parser_xboxone_init_report(uni_hid_device_t* d) {
+-    // Reset old state. Each report contains a full-state.
++    // Reset old state while preserving asynchronous BR/EDR 0x03/0x04 & BLE 0x180F battery.
++    xboxone_instance_t* ins = get_xboxone_instance(d);
+     uni_controller_t* ctl = &d->controller;
++    uint8_t prev_battery = ctl->battery;
++    if (prev_battery == 0u) {
++        prev_battery = ins->has_battery ? ins->cached_battery : 255u;
++    }
+     memset(ctl, 0, sizeof(*ctl));
++    ctl->battery = prev_battery;
+ 
+     ctl->klass = UNI_CONTROLLER_CLASS_GAMEPAD;
+ }

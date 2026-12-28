@@ -1,0 +1,242 @@
+--- a/btstack/port/esp32/components/btstack_config/include/btstack_config.h
++++ b/btstack/port/esp32/components/btstack_config/include/btstack_config.h
+@@ -71,6 +71,13 @@
+ #define ENABLE_ATT_DELAYED_RESPONSE
+ #define ENABLE_L2CAP_LE_CREDIT_BASED_FLOW_CONTROL_MODE
+ #define ENABLE_LE_CENTRAL
++// R2MOTE_BLUEPAD32_PATCH_V1: BLE GATT Battery Service (0x180F/0x2A19) client support
++#ifndef ENABLE_GATT_CLIENT_PAIRING
++#define ENABLE_GATT_CLIENT_PAIRING
++#endif
++#ifndef MAX_NR_BATTERY_SERVICE_CLIENTS
++#define MAX_NR_BATTERY_SERVICE_CLIENTS 2
++#endif
+ #define ENABLE_LE_DATA_LENGTH_EXTENSION
+ #define ENABLE_LE_PERIPHERAL
+ #define ENABLE_LE_SECURE_CONNECTIONS
+--- a/bluepad32/src/components/bluepad32/bt/uni_bt_le.c
++++ b/bluepad32/src/components/bluepad32/bt/uni_bt_le.c
+@@ -72,6 +72,7 @@
+ #include <bluetooth_data_types.h>
+ #include <btstack.h>
+ #include <btstack_config.h>
++#include "ble/gatt-service/battery_service_client.h"
+ #include <inttypes.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -99,6 +100,153 @@
+ static uint8_t hid_descriptor_storage[HID_MAX_DESCRIPTOR_LEN * CONFIG_BLUEPAD32_MAX_DEVICES];
+ static btstack_packet_callback_registration_t sm_event_callback_registration;
+ 
++// R2MOTE_BLUEPAD32_PATCH_V1: BLE GATT Battery Service (0x180F / 0x2A19) client & 200 ms supervision timeout
++#define R2MOTE_BLE_CONN_INTERVAL_MIN   6u     // 6 * 1.25 ms = 7.5 ms
++#define R2MOTE_BLE_CONN_INTERVAL_MAX   9u     // 9 * 1.25 ms = 11.25 ms
++#define R2MOTE_BLE_CONN_LATENCY        0u
++#define R2MOTE_BLE_SUPERVISION_TO_10MS 20u    // 20 * 10 ms = 200 ms (< 250 ms Hop-1 failsafe)
++#define R2MOTE_BLE_BAS_POLL_MS         30000u
++
++#ifndef GATT_EVENT_BATTERY_VALUE
++#define GATT_EVENT_BATTERY_VALUE GATTSERVICE_SUBEVENT_BATTERY_SERVICE_LEVEL
++#endif
++
++typedef struct {
++    hci_con_handle_t con_handle;
++    uint16_t bas_cid;
++} r2mote_ble_bas_slot_t;
++
++static r2mote_ble_bas_slot_t s_r2mote_bas_slots[CONFIG_BLUEPAD32_MAX_DEVICES];
++
++static uint8_t r2mote_scale_ble_battery_to_bp32(uint8_t pct) {
++    if (pct > 100u) {
++        pct = 100u;
++    }
++    return (uint8_t)(((uint16_t)pct * 254u + 50u) / 100u);
++}
++
++static void r2mote_bas_reset_slots(void) {
++    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++) {
++        s_r2mote_bas_slots[i].con_handle = UNI_BT_CONN_HANDLE_INVALID;
++        s_r2mote_bas_slots[i].bas_cid = 0xffffu;
++    }
++}
++
++static void r2mote_bas_cleanup_handle(hci_con_handle_t con_handle) {
++    if (con_handle == UNI_BT_CONN_HANDLE_INVALID) {
++        return;
++    }
++    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++) {
++        if (s_r2mote_bas_slots[i].con_handle == con_handle) {
++            if (s_r2mote_bas_slots[i].bas_cid != 0xffffu) {
++                (void)battery_service_client_disconnect(s_r2mote_bas_slots[i].bas_cid);
++            }
++            s_r2mote_bas_slots[i].con_handle = UNI_BT_CONN_HANDLE_INVALID;
++            s_r2mote_bas_slots[i].bas_cid = 0xffffu;
++        }
++    }
++}
++
++static hci_con_handle_t r2mote_bas_find_handle(uint16_t bas_cid) {
++    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++) {
++        if (s_r2mote_bas_slots[i].bas_cid == bas_cid) {
++            return s_r2mote_bas_slots[i].con_handle;
++        }
++    }
++    return UNI_BT_CONN_HANDLE_INVALID;
++}
++
++static void uni_battery_service_packet_handler(uint8_t packet_type,
++                                               uint16_t channel,
++                                               uint8_t* packet,
++                                               uint16_t size) {
++    ARG_UNUSED(channel);
++    ARG_UNUSED(size);
++
++    if (packet_type != HCI_EVENT_PACKET && packet_type != HCI_EVENT_GATTSERVICE_META) {
++        return;
++    }
++    if (hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) {
++        return;
++    }
++
++    switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
++        case GATTSERVICE_SUBEVENT_BATTERY_SERVICE_CONNECTED: {
++            uint16_t bas_cid = gattservice_subevent_battery_service_connected_get_bas_cid(packet);
++            uint8_t status = gattservice_subevent_battery_service_connected_get_status(packet);
++            uint8_t instances = gattservice_subevent_battery_service_connected_get_num_instances(packet);
++            if (status == ERROR_CODE_SUCCESS && instances > 0u) {
++                // Trigger immediate 0x2A19 read so battery_pct is populated right after connect
++                // without waiting for the first 1% discharge notification.
++                (void)battery_service_client_read_battery_level(bas_cid, 0u);
++            } else {
++                hci_con_handle_t h = r2mote_bas_find_handle(bas_cid);
++                if (h != UNI_BT_CONN_HANDLE_INVALID) {
++                    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++) {
++                        if (s_r2mote_bas_slots[i].bas_cid == bas_cid) {
++                            s_r2mote_bas_slots[i].con_handle = UNI_BT_CONN_HANDLE_INVALID;
++                            s_r2mote_bas_slots[i].bas_cid = 0xffffu;
++                        }
++                    }
++                }
++            }
++            break;
++        }
++
++        case GATT_EVENT_BATTERY_VALUE: {
++            uint16_t bas_cid = gattservice_subevent_battery_service_level_get_bas_cid(packet);
++            uint8_t att_status = gattservice_subevent_battery_service_level_get_att_status(packet);
++            uint8_t level_pct = gattservice_subevent_battery_service_level_get_level(packet);
++            if (att_status == ATT_ERROR_SUCCESS) {
++                hci_con_handle_t h = r2mote_bas_find_handle(bas_cid);
++                uni_hid_device_t* dev = uni_hid_device_get_instance_for_connection_handle(h);
++                if (dev != NULL) {
++                    dev->controller.battery = r2mote_scale_ble_battery_to_bp32(level_pct);
++                    logi("BLE Battery Service (0x180F): %u%% -> raw=%u\n",
++                         (unsigned)level_pct, (unsigned)dev->controller.battery);
++                }
++            }
++            break;
++        }
++
++        default:
++            break;
++    }
++}
++
++static void r2mote_bas_connect_for_device(uni_hid_device_t* device) {
++    if (device == NULL || device->conn.handle == UNI_BT_CONN_HANDLE_INVALID) {
++        return;
++    }
++    if (device->controller.battery == 0u) {
++        device->controller.battery = 255u;  // 255 = unknown until first 0x180F report
++    }
++    r2mote_bas_cleanup_handle(device->conn.handle);
++
++    int free_slot = -1;
++    for (int i = 0; i < CONFIG_BLUEPAD32_MAX_DEVICES; i++) {
++        if (s_r2mote_bas_slots[i].con_handle == UNI_BT_CONN_HANDLE_INVALID) {
++            free_slot = i;
++            break;
++        }
++    }
++    if (free_slot < 0) {
++        return;
++    }
++
++    uint16_t bas_cid = 0xffffu;
++    uint8_t status = battery_service_client_connect(
++        device->conn.handle, uni_battery_service_packet_handler, R2MOTE_BLE_BAS_POLL_MS, &bas_cid);
++    if (status == ERROR_CODE_SUCCESS) {
++        s_r2mote_bas_slots[free_slot].con_handle = device->conn.handle;
++        s_r2mote_bas_slots[free_slot].bas_cid = bas_cid;
++        logi("Connected BLE Battery Service client (0x180F), bas_cid=%u\n", (unsigned)bas_cid);
++    } else {
++        logi("BLE Battery Service client skipped/unavailable, status=0x%02x\n", status);
++    }
++}
++
++
+ /**
+  * Connect to remote device but set timer for timeout
+  */
+@@ -136,6 +284,7 @@
+         return;
+     }
+ 
++    r2mote_bas_cleanup_handle(con_handle);
+     device = uni_hid_device_get_instance_for_connection_handle(con_handle);
+     if (device && device->hids_cid != 0xffff) {
+         status = hids_host_disconnect(device->hids_cid);
+@@ -394,6 +543,13 @@
+                         logi("Client notifications enabled for for hids_cid=%d\n", hids_cid);
+ #endif
+ 
++                    r2mote_bas_connect_for_device(device);
++                    gap_update_connection_parameters(
++                        device->conn.handle,
++                        R2MOTE_BLE_CONN_INTERVAL_MIN,
++                        R2MOTE_BLE_CONN_INTERVAL_MAX,
++                        R2MOTE_BLE_CONN_LATENCY,
++                        R2MOTE_BLE_SUPERVISION_TO_10MS);
+                     uni_hid_device_guess_controller_type_from_pid_vid(device);
+                     uni_hid_device_connect(device);
+                     uni_hid_device_set_ready(device);
+@@ -589,7 +745,8 @@
+                 case ERROR_CODE_SUCCESS:
+                     logi("Pairing complete, success\n");
+                     if (just_works_fallback_con_handle == con_handle) {
+-                        just_works_fallback_con_handle = UNI_BT_CONN_HANDLE_INVALID;
++                        r2mote_bas_cleanup_handle(hci_event_disconnection_complete_get_connection_handle(packet));
++    just_works_fallback_con_handle = UNI_BT_CONN_HANDLE_INVALID;
+                         just_works_fallback_tried = false;
+                     }
+                     if (uni_hid_parser_switch2_is_device(device)) {
+@@ -937,6 +1094,7 @@
+             just_works_fallback_tried = false;
+ 
+             uni_hid_device_set_connection_handle(device, con_handle);
++            gap_update_connection_parameters(con_handle, R2MOTE_BLE_CONN_INTERVAL_MIN, R2MOTE_BLE_CONN_INTERVAL_MAX, R2MOTE_BLE_CONN_LATENCY, R2MOTE_BLE_SUPERVISION_TO_10MS);
+ 
+             if (uni_hid_parser_switch2_is_device(device)) {
+                 // If the controller advertised in active sync-button pairing mode, purge any
+@@ -1226,6 +1384,21 @@
+     // FIXME: this is an empty function and PicoW toolchain is removing empty function (?)
+     // scan_parameters_service_client_init();
+     device_information_service_client_init();
++    r2mote_bas_reset_slots();
++    battery_service_client_init();
++    gap_set_connection_parameters(48, 48, R2MOTE_BLE_CONN_INTERVAL_MIN, R2MOTE_BLE_CONN_INTERVAL_MAX,
++                                  R2MOTE_BLE_CONN_LATENCY, R2MOTE_BLE_SUPERVISION_TO_10MS, 12, 18);
++    {
++        le_connection_parameter_range_t r2mote_range = {
++            .le_conn_interval_min = R2MOTE_BLE_CONN_INTERVAL_MIN,
++            .le_conn_interval_max = R2MOTE_BLE_CONN_INTERVAL_MAX,
++            .le_conn_latency_min = R2MOTE_BLE_CONN_LATENCY,
++            .le_conn_latency_max = R2MOTE_BLE_CONN_LATENCY,
++            .le_supervision_timeout_min = 10u,
++            .le_supervision_timeout_max = R2MOTE_BLE_SUPERVISION_TO_10MS,
++        };
++        gap_set_connection_parameter_range(&r2mote_range);
++    }
+ 
+     gap_set_scan_parameters(0 /* type: passive */, 48 /* interval */, 48 /* window */);
+ }

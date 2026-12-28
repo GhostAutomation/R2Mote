@@ -38,7 +38,7 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Cache PlatformIO toolchains & ESP-IDF packages
+      - name: Cache PlatformIO toolchains, ESP-IDF packages, & Patched Bluepad32/BTstack
         uses: actions/cache@v4
         with:
           path: |
@@ -46,14 +46,21 @@ jobs:
             ${{ env.PLATFORMIO_CORE_DIR }}/platforms
             ${{ env.PLATFORMIO_CORE_DIR }}/.cache
             firmware/managed_components
-          key: pio-espidf-${{ runner.os }}-v1-${{ hashFiles('firmware/platformio.ini', 'firmware/src/idf_component.yml') }}
+            firmware/components/vendor
+          key: pio-espidf-${{ runner.os }}-v2-${{ hashFiles('firmware/platformio.ini', 'firmware/src/idf_component.yml', 'firmware/scripts/setup_bluepad32.py', 'firmware/patches/**') }}
           restore-keys: |
-            pio-espidf-${{ runner.os }}-v1-
+            pio-espidf-${{ runner.os }}-v2-
 
       - name: Install PlatformIO Core
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install "platformio>=6.1.16"
+
+      - name: Verify & Provision Patched Bluepad32 + BTstack (R2Mote Lite)
+        working-directory: firmware
+        run: |
+          python3 scripts/setup_bluepad32.py --self-test
+          python3 scripts/setup_bluepad32.py
 
       - name: Run Host Native Unit Tests (pio test -e native)
         working-directory: firmware

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Post-build CI verification for R2Mote Tier 1 Firmware Foundation (Issue #13).
+"""Post-build CI verification for R2Mote Tier 1 Firmware (Issues #13 & #14).
 
 Verifies across all 4 PlatformIO ESP-IDF targets (lite-4mb, lite-8mb, rx-4mb, rx-8mb):
   1. Generated sdkconfig.<env> enforces CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y,
-     CONFIG_UART_ISR_IN_IRAM=y, Dual-Mode BTDM (with MODEM_SLEEP disabled) on Lite,
-     and complete Bluetooth omission on RX.
+     CONFIG_UART_ISR_IN_IRAM=y, Dual-Mode BTDM + Bluepad32 (MAX_DEVICES=1, MODEM_SLEEP=n,
+     USB_CONSOLE=n, BLE_SERVICE=n) on Lite, and complete Bluetooth omission on RX.
   2. bootloader.bin, partitions.bin, and firmware.bin exist and fit strictly inside
      each target's dual-OTA slot limit (< 1,966,080 B on 4MB; < 3,342,336 B on 8MB).
   3. 0xBEEFCAFE + exact role sentinel ("R2MOTE_LITE" / "R2MOTE_RX") is present at
      fixed offset 0x120 inside firmware.bin (not stripped by --gc-sections).
   4. xtensa-esp32-elf-nm confirms rx-4mb/firmware.elf and rx-8mb/firmware.elf link
-     ZERO Bluetooth symbols (btdm_, esp_bt_, btstack_).
+     ZERO Bluetooth or Bluepad32 symbols (btdm_, esp_bt_, btstack_, uni_, hids_host_,
+     battery_service_client_).
 """
 
 from __future__ import annotations
@@ -39,7 +40,16 @@ TARGETS = [
     ("rx-8mb",   "R2MOTE_RX",   8, MAX_SIZE_8MB, False),
 ]
 
-FORBIDDEN_RX_SYMBOL_PREFIXES = ("btdm_", "esp_bt_", "btstack_")
+FORBIDDEN_RX_SYMBOL_PREFIXES = (
+    "btdm_",
+    "esp_bt_",
+    "esp_ble_",
+    "esp_bredr_",
+    "btstack_",
+    "uni_",
+    "hids_host_",
+    "battery_service_client_",
+)
 
 
 def find_xtensa_nm() -> str:
@@ -68,6 +78,10 @@ def verify_sdkconfig(fw_dir: Path, env_name: str, expect_bt: bool) -> None:
             "CONFIG_BT_ENABLED=y",
             "CONFIG_BTDM_CTRL_MODE_BTDM=y",
             "# CONFIG_BTDM_CTRL_MODEM_SLEEP is not set",
+            "CONFIG_BLUEPAD32_PLATFORM_CUSTOM=y",
+            "CONFIG_BLUEPAD32_MAX_DEVICES=1",
+            "# CONFIG_BLUEPAD32_USB_CONSOLE_ENABLE is not set",
+            "# CONFIG_BLUEPAD32_BLE_SERVICE_ENABLED is not set",
         ])
     else:
         required_lines.append("# CONFIG_BT_ENABLED is not set")
@@ -139,7 +153,7 @@ def verify_zero_bt_symbols(nm_bin: str, elf_path: Path, env_name: str) -> int:
     if leaked:
         preview = ", ".join(leaked[:15])
         raise AssertionError(
-            f"[{env_name}] Found {len(leaked)} forbidden Bluetooth symbols in RX ELF: {preview}"
+            f"[{env_name}] Found {len(leaked)} forbidden Bluetooth/Bluepad32 symbols in RX ELF: {preview}"
         )
     return total_syms
 
@@ -188,9 +202,9 @@ def main() -> int:
 
         if not expect_bt:
             total_syms = verify_zero_bt_symbols(nm_bin, firmware_elf, env_name)
-            bt_note = f"0 BT syms ({total_syms:,} total checked)"
+            bt_note = f"0 BT/Bluepad32 syms ({total_syms:,} total checked)"
         else:
-            bt_note = "BTDM enabled"
+            bt_note = "BTDM + Bluepad32 (MAX_DEVICES=1)"
 
         pct = (fw_size * 100.0) / slot_limit
         print(
@@ -215,7 +229,7 @@ def main() -> int:
         with open(step_summary, "a", encoding="utf-8") as fh:
             fh.write("\n".join(summary_rows) + "\n")
 
-    print("\nAll 4 ESP32 targets passed size, sentinel, sdkconfig, and Bluetooth symbol checks!")
+    print("\nAll 4 ESP32 targets passed size, sentinel, sdkconfig, and Bluetooth/Bluepad32 symbol checks!")
     return 0
 
 
