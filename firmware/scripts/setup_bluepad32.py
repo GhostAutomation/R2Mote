@@ -442,6 +442,30 @@ def patch_btstack_l2cap_text(src: str) -> str:
     return src.replace(target, replacement, 1)
 
 
+
+
+def patch_bluepad32_idf_manifest_text(src: str) -> str:
+    """Relaxes bluepad32 idf_component.yml >=5.5.0 floor to >=5.1.0 for PlatformIO ESP-IDF 5.3."""
+    if PATCH_MARKER in src:
+        return src
+    return (
+        f"# {PATCH_MARKER}: Compatible with PlatformIO espressif32@6.9.0 (ESP-IDF 5.3.x)\n"
+        + src.replace('version: ">=5.5.0"', 'version: ">=5.1.0"')
+    )
+
+
+def patch_cmd_system_common_text(src: str) -> str:
+    """Omits ESP-IDF 5.4+/5.5+ CHIP_ESP32C5/P4 enum cases so cmd_system_common.c compiles on IDF 5.3."""
+    if PATCH_MARKER in src:
+        return src
+    for chip_case in (
+        '        case CHIP_ESP32P4:\n            model = "ESP32-P4";\n            break;\n',
+        '        case CHIP_ESP32C5:\n            model = "ESP32-C5";\n            break;\n',
+    ):
+        src = src.replace(chip_case, "")
+    return f"// {PATCH_MARKER}: ESP-IDF 5.3 chip_info compatibility\n" + src
+
+
 def apply_patches_to_trees(bp32_dir: Path, btstack_dir: Path) -> None:
     btstack_cfg = btstack_dir / "port" / "esp32" / "components" / "btstack_config" / "include" / "btstack_config.h"
     uni_bt_le = bp32_dir / "src" / "components" / "bluepad32" / "bt" / "uni_bt_le.c"
@@ -467,6 +491,20 @@ def apply_patches_to_trees(bp32_dir: Path, btstack_dir: Path) -> None:
     if l2cap_c.is_file():
         l2cap_c.write_text(
             patch_btstack_l2cap_text(l2cap_c.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+
+    idf_yml = bp32_dir / "src" / "components" / "bluepad32" / "idf_component.yml"
+    if idf_yml.is_file():
+        idf_yml.write_text(
+            patch_bluepad32_idf_manifest_text(idf_yml.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+
+    cmd_sys_c = bp32_dir / "src" / "components" / "cmd_system" / "cmd_system_common.c"
+    if cmd_sys_c.is_file():
+        cmd_sys_c.write_text(
+            patch_cmd_system_common_text(cmd_sys_c.read_text(encoding="utf-8")),
             encoding="utf-8",
         )
 
