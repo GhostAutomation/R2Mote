@@ -582,10 +582,10 @@ void buildDiagnosticOsdScene(const DisplayGeometry& geom,
 
     // 2. Compact 4-Row Layout (128x32 OLED)
     if (geom.logical_height <= 32u) {
-        char line0[24] = {};
-        char line1[24] = {};
-        char line2[24] = {};
-        char line3[24] = {};
+        char line0[64] = {};
+        char line1[64] = {};
+        char line2[64] = {};
+        char line3[64] = {};
         std::snprintf(line0, sizeof(line0), "%s %s %s", w_lq, w_rssi, w_arm);
         std::snprintf(line1, sizeof(line1), "%s %s", w_pwr_a, w_pwr_b);
         std::snprintf(line2, sizeof(line2), "%s %s %s", w_bat_l, w_bat_r, w_can + 4);
@@ -607,9 +607,9 @@ void buildDiagnosticOsdScene(const DisplayGeometry& geom,
             geom.logical_width - static_cast<uint16_t>(std::strlen(w_arm) * 6u) - 2u);
         out_scene->addText(arm_x, 1, 1, state_col, OsdColor::kDarkSlate, /*mono_invert=*/true, w_arm);
 
-        char rf_line[24] = {};
-        char pwr_line[24] = {};
-        char bat_line[24] = {};
+        char rf_line[64] = {};
+        char pwr_line[64] = {};
+        char bat_line[64] = {};
         std::snprintf(rf_line, sizeof(rf_line), "%s  %s", w_lq, w_rssi);
         std::snprintf(pwr_line, sizeof(pwr_line), "%s %s", w_pwr_a, w_pwr_b);
         std::snprintf(bat_line, sizeof(bat_line), "DROID %s  %s", w_bat_l, w_bat_r);

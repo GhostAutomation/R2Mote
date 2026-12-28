@@ -155,7 +155,7 @@ void populateFirmwareInfo(OperatingMode mode, FirmwareInfoSnapshot* out_info) {
     out_info->role = activeCompiledRole();
     out_info->flash_mb = g_r2mote_image_sentinel.flash_mb;
     std::snprintf(out_info->fw_version, sizeof(out_info->fw_version), "%.*s",
-                  static_cast<int>(sizeof(g_r2mote_image_sentinel.fw_version)),
+                  static_cast<int>(sizeof(out_info->fw_version) - 1u),
                   g_r2mote_image_sentinel.fw_version);
 
     const esp_partition_t* running = esp_ota_get_running_partition();
