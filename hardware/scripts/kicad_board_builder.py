@@ -194,19 +194,33 @@ def verify_board_geometry(
                         f"{r2} [{bx0:.2f}..{bx1:.2f}, {by0:.2f}..{by1:.2f}]"
                     )
 
-    # 3. Check THT pad-to-pad clearance across BOTH sides
-    for i in range(len(tht_pads)):
-        r1, p1, x1, y1, rad1 = tht_pads[i]
-        for j in range(i + 1, len(tht_pads)):
-            r2, p2, x2, y2, rad2 = tht_pads[j]
+    # 3. Check all pad-to-pad copper/mask/hole clearances across shared copper layers & THT drills
+    all_pads: List[Tuple[str, str, float, float, float, float, str, Tuple[str, ...]]] = []
+    for comp in board.components:
+        sym = syms[comp.sym_name]
+        fp = fps[sym.footprint.split(":")[1]]
+        cx, cy = comp.pcb_pos
+        for pad in fp.pads:
+            cu_layers = (comp.layer,) if pad.pad_type == "smd" else ("F.Cu", "B.Cu")
+            all_pads.append((comp.ref, pad.number, cx + pad.x, cy + pad.y, pad.w, pad.h, pad.pad_type, cu_layers))
+
+    for i in range(len(all_pads)):
+        r1, p1, x1, y1, w1, h1, t1, l1 = all_pads[i]
+        for j in range(i + 1, len(all_pads)):
+            r2, p2, x2, y2, w2, h2, t2, l2 = all_pads[j]
             if r1 == r2:
                 continue
-            dist = math.hypot(x2 - x1, y2 - y1)
-            min_dist = rad1 + rad2 + 0.35
-            if dist < min_dist:
+            shared_cu = set(l1) & set(l2)
+            has_hole = (t1 in ("thru_hole", "np_thru_hole")) or (t2 in ("thru_hole", "np_thru_hole"))
+            if not shared_cu and not has_hole:
+                continue
+            dx = max(0.0, abs(x1 - x2) - (w1 + w2) / 2.0)
+            dy = max(0.0, abs(y1 - y2) - (h1 + h2) / 2.0)
+            gap = math.hypot(dx, dy)
+            if gap < 0.35:
                 raise ValueError(
-                    f"[{board.project_name}] THT pad collision between {r1}.{p1} ({x1:.2f},{y1:.2f}) "
-                    f"and {r2}.{p2} ({x2:.2f},{y2:.2f}): dist={dist:.2f} < {min_dist:.2f} mm"
+                    f"[{board.project_name}] Pad clearance violation ({gap:.3f} < 0.35 mm) between "
+                    f"{r1}.{p1} ({t1} @ {x1:.2f},{y1:.2f}) and {r2}.{p2} ({t2} @ {x2:.2f},{y2:.2f})"
                 )
 
 

@@ -597,10 +597,10 @@ def build_lite_board() -> BoardDesign:
             (156.5, 113.2),
             notes="Hardware RC debounce capacitor for BTN_BIND_WIFI",
         ),
-        ComponentInstance("TP1", "TestPoint", "TP_IO13", "NONE", "TP_1.5mm", {"1": "SPARE_IO13"}, (190.0, 290.0), (184.5, 122.5)),
-        ComponentInstance("TP2", "TestPoint", "TP_IO14", "NONE", "TP_1.5mm", {"1": "SPARE_IO14"}, (190.0, 310.0), (184.5, 125.2)),
-        ComponentInstance("TP3", "TestPoint", "TP_IO25", "NONE", "TP_1.5mm", {"1": "SPARE_IO25"}, (190.0, 330.0), (184.5, 127.9)),
-        ComponentInstance("TP4", "TestPoint", "TP_IO26", "NONE", "TP_1.5mm", {"1": "SPARE_IO26"}, (190.0, 350.0), (184.5, 130.6)),
+        ComponentInstance("TP1", "TestPoint", "TP_IO13", "NONE", "TP_1.5mm", {"1": "SPARE_IO13"}, (190.0, 290.0), (187.2, 122.0)),
+        ComponentInstance("TP2", "TestPoint", "TP_IO14", "NONE", "TP_1.5mm", {"1": "SPARE_IO14"}, (190.0, 310.0), (187.2, 124.5)),
+        ComponentInstance("TP3", "TestPoint", "TP_IO25", "NONE", "TP_1.5mm", {"1": "SPARE_IO25"}, (190.0, 330.0), (187.2, 127.0)),
+        ComponentInstance("TP4", "TestPoint", "TP_IO26", "NONE", "TP_1.5mm", {"1": "SPARE_IO26"}, (190.0, 350.0), (187.2, 133.5)),
     ]
 
     keepouts = [
