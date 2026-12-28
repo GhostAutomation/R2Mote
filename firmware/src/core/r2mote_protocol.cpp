@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "r2mote_crsf_frames.h"
+#include "r2mote_gamepad.h"
 
 namespace r2mote {
 
@@ -652,6 +653,9 @@ size_t serializeStatusJson(const SystemHealthState& st,
 
     const uint16_t vbat_mv = (st.role == BoardRole::Lite) ? st.power_rail_mv : 0;
     const uint16_t rx_vin_mv = (st.role == BoardRole::Rx) ? st.power_rail_mv : 0;
+    const uint32_t gp_age_ms = st.gamepad.connected
+                                   ? static_cast<uint32_t>(st.uptime_ms - st.gamepad.last_packet_ms)
+                                   : 0u;
 
     appendFmt(out, cap, &pos,
               ",\"role\":\"%s\",\"mode\":\"%s\",\"self_test_passed\":%s"
@@ -663,7 +667,10 @@ size_t serializeStatusJson(const SystemHealthState& st,
               ",\"btn_bind_wifi\":%s,\"btn_pair\":%s"
               ",\"free_heap_bytes\":%u,\"min_free_heap_bytes\":%u"
               ",\"littlefs_total_bytes\":%u,\"littlefs_used_bytes\":%u"
-              ",\"maintenance_idle_remaining_ms\":%u,\"uptime_ms\":%u}",
+              ",\"maintenance_idle_remaining_ms\":%u,\"uptime_ms\":%u"
+              ",\"gamepad\":{\"connected\":%s,\"armed\":%s,\"transport\":\"%s\""
+              ",\"lx\":%d,\"ly\":%d,\"rx\":%d,\"ry\":%d"
+              ",\"lt\":%u,\"rt\":%u,\"buttons\":%u,\"battery_pct\":%u,\"age_ms\":%u}}",
               roleSentinelName(st.role),
               operatingModeString(st.mode),
               st.self_test_passed ? "true" : "false",
@@ -689,7 +696,19 @@ size_t serializeStatusJson(const SystemHealthState& st,
               static_cast<unsigned>(st.littlefs_total_bytes),
               static_cast<unsigned>(st.littlefs_used_bytes),
               static_cast<unsigned>(st.maintenance_idle_remaining_ms),
-              static_cast<unsigned>(st.uptime_ms));
+              static_cast<unsigned>(st.uptime_ms),
+              st.gamepad.connected ? "true" : "false",
+              st.gamepad.armed ? "true" : "false",
+              gamepadTransportString(st.gamepad.transport),
+              static_cast<int>(st.gamepad.lx),
+              static_cast<int>(st.gamepad.ly),
+              static_cast<int>(st.gamepad.rx),
+              static_cast<int>(st.gamepad.ry),
+              static_cast<unsigned>(st.gamepad.lt),
+              static_cast<unsigned>(st.gamepad.rt),
+              static_cast<unsigned>(st.gamepad.buttons),
+              static_cast<unsigned>(st.gamepad.battery_pct),
+              static_cast<unsigned>(gp_age_ms));
     return pos;
 }
 
@@ -702,6 +721,91 @@ ConfigValidationResult applyJsonConfigPatch(const char* json,
     *out_cfg = base_cfg;
     JsonCursor cur{json, json + std::strlen(json)};
     return parseConfigObjectBody(&cur, out_cfg);
+}
+
+ConfigValidationResult parseTestRumbleJson(const char* json,
+                                           uint8_t* out_weak,
+                                           uint8_t* out_strong,
+                                           uint16_t* out_duration_ms) {
+    if (out_weak == nullptr || out_strong == nullptr || out_duration_ms == nullptr) {
+        return {false, "json", "null output pointer"};
+    }
+
+    uint8_t weak = 180u;
+    uint8_t strong = 180u;
+    uint16_t duration_ms = 200u;
+
+    if (json == nullptr || json[0] == '\0') {
+        *out_weak = weak;
+        *out_strong = strong;
+        *out_duration_ms = duration_ms;
+        return {true, nullptr, nullptr};
+    }
+
+    JsonCursor cur{json, json + std::strlen(json)};
+    cur.skipWs();
+    if (cur.p >= cur.end || *cur.p != '{') {
+        return {false, "json", "expected JSON object"};
+    }
+    ++cur.p;
+    cur.skipWs();
+    if (cur.p < cur.end && *cur.p == '}') {
+        *out_weak = weak;
+        *out_strong = strong;
+        *out_duration_ms = duration_ms;
+        return {true, nullptr, nullptr};
+    }
+
+    while (cur.p < cur.end) {
+        char key[32] = {};
+        if (!cur.parseString(key, sizeof(key))) {
+            return {false, "json", "expected object property string"};
+        }
+        cur.skipWs();
+        if (cur.p >= cur.end || *cur.p != ':') {
+            return {false, "json", "expected ':' after property name"};
+        }
+        ++cur.p;
+
+        if (std::strcmp(key, "weak") == 0) {
+            int64_t v = 0;
+            if (!cur.parseInt64(&v) || v < 0 || v > 255) {
+                return {false, "weak", "expected integer in 0..255"};
+            }
+            weak = static_cast<uint8_t>(v);
+        } else if (std::strcmp(key, "strong") == 0) {
+            int64_t v = 0;
+            if (!cur.parseInt64(&v) || v < 0 || v > 255) {
+                return {false, "strong", "expected integer in 0..255"};
+            }
+            strong = static_cast<uint8_t>(v);
+        } else if (std::strcmp(key, "duration_ms") == 0) {
+            int64_t v = 0;
+            if (!cur.parseInt64(&v) || v < 1 || v > 2000) {
+                return {false, "duration_ms", "expected integer in 1..2000 ms"};
+            }
+            duration_ms = static_cast<uint16_t>(v);
+        } else {
+            if (!cur.skipValue()) {
+                return {false, "json", "malformed JSON value"};
+            }
+        }
+
+        cur.skipWs();
+        if (cur.p < cur.end && *cur.p == ',') {
+            ++cur.p;
+            continue;
+        }
+        if (cur.p < cur.end && *cur.p == '}') {
+            ++cur.p;
+            *out_weak = weak;
+            *out_strong = strong;
+            *out_duration_ms = duration_ms;
+            return {true, nullptr, nullptr};
+        }
+        return {false, "json", "expected ',' or '}'"};
+    }
+    return {false, "json", "unterminated JSON object"};
 }
 
 void dispatchWebSerialLine(const char* raw_line,
@@ -773,6 +877,49 @@ void dispatchWebSerialLine(const char* raw_line,
     if (std::strcmp(cmd, "GET_STATUS") == 0) {
         out_result->ok = true;
         serializeStatusJson(ctx.status, out_result->response_json, sizeof(out_result->response_json), cmd, req_id);
+        formatWebSerialFrame(out_result->response_json, out_result->framed_line, sizeof(out_result->framed_line));
+        return;
+    }
+
+    if (std::strcmp(cmd, "TEST_RUMBLE") == 0) {
+        if (ctx.status.armed) {
+            writeErrorResult(cmd, req_id, "armed", nullptr, "Disarm before testing rumble", out_result);
+            return;
+        }
+        if (ctx.info.role != BoardRole::Lite) {
+            writeErrorResult(cmd, req_id, "unsupported_role", "role",
+                             "TEST_RUMBLE is only supported on R2MOTE_LITE", out_result);
+            return;
+        }
+
+        uint8_t weak = 180u;
+        uint8_t strong = 180u;
+        uint16_t duration_ms = 200u;
+        const ConfigValidationResult vr = parseTestRumbleJson(json_buf, &weak, &strong, &duration_ms);
+        if (!vr.ok) {
+            writeErrorResult(cmd, req_id, "invalid_value", vr.failed_field, vr.detail, out_result);
+            return;
+        }
+
+        out_result->ok = true;
+        out_result->action = ProtocolAction::TestRumble;
+        out_result->rumble_weak = weak;
+        out_result->rumble_strong = strong;
+        out_result->rumble_duration_ms = duration_ms;
+
+        size_t pos = 0;
+        appendFmt(out_result->response_json, sizeof(out_result->response_json), &pos,
+                  "{\"ok\":true,\"cmd\":\"TEST_RUMBLE\"");
+        if (req_id >= 0) {
+            appendFmt(out_result->response_json, sizeof(out_result->response_json), &pos,
+                      ",\"id\":%d", static_cast<int>(req_id));
+        }
+        appendFmt(out_result->response_json, sizeof(out_result->response_json), &pos,
+                  ",\"weak\":%u,\"strong\":%u,\"duration_ms\":%u,\"gamepad_connected\":%s}",
+                  static_cast<unsigned>(weak),
+                  static_cast<unsigned>(strong),
+                  static_cast<unsigned>(duration_ms),
+                  ctx.status.gamepad.connected ? "true" : "false");
         formatWebSerialFrame(out_result->response_json, out_result->framed_line, sizeof(out_result->framed_line));
         return;
     }

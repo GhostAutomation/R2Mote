@@ -1,8 +1,32 @@
-# R2Mote Lite Bluetooth Kconfig (ADR 0002 / Issue #13 & #14)
-# Enables Dual-Mode (BR/EDR + BLE) controller in VHCI controller-only mode
-# ready for Bluepad32 / BTstack without linking unused Bluedroid host archives.
+# R2Mote Lite Bluetooth & Bluepad32 Kconfig (ADR 0002 / Issue #13 & #14)
+# Enables Dual-Mode (BR/EDR + BLE) controller on CPU0 in VHCI controller-only mode
+# for Bluepad32 + BTstack without linking unused Bluedroid host archives.
 CONFIG_BT_ENABLED=y
 CONFIG_BT_CONTROLLER_ONLY=y
 CONFIG_BTDM_CTRL_MODE_BTDM=y
 CONFIG_BTDM_CTRL_MODEM_SLEEP=n
 CONFIG_BTDM_CTRL_HCI_MODE_VHCI=y
+CONFIG_BTDM_CTRL_PINNED_TO_CORE_0=y
+CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN=2
+CONFIG_BTDM_CTRL_BLE_MAX_CONN=2
+CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN=0
+CONFIG_BTDM_CTRL_AUTO_LATENCY=y
+
+# BTstack ESP32 VHCI port options (no I2S audio, no HCI stdout dump)
+CONFIG_BTSTACK_INTERNAL_BT=y
+CONFIG_BTSTACK_AUDIO=n
+CONFIG_BTSTACK_HCI_DUMP_STDOUT=n
+
+# Bluepad32 options: 1 operator gamepad slot in DRAM, custom platform, UART0 reserved for WebSerial
+CONFIG_BLUEPAD32_PLATFORM_CUSTOM=y
+CONFIG_BLUEPAD32_MAX_DEVICES=1
+CONFIG_BLUEPAD32_MAX_ALLOWLIST=2
+CONFIG_BLUEPAD32_GAP_SECURITY=y
+CONFIG_BLUEPAD32_ENABLE_BLE_BY_DEFAULT=y
+CONFIG_BLUEPAD32_ENABLE_VIRTUAL_DEVICE_BY_DEFAULT=n
+CONFIG_BLUEPAD32_USB_CONSOLE_ENABLE=n
+CONFIG_BLUEPAD32_BLE_SERVICE_ENABLED=n
+CONFIG_BLUEPAD32_LOG_LEVEL_INFO=y
+
+# Ensure sufficient stack headroom on ESP-IDF 5.x
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

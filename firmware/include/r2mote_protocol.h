@@ -23,6 +23,7 @@ enum class ProtocolAction : uint8_t {
     EnterElrsPassthrough = 3,
     TriggerElrsWifi      = 4,
     RebootNormal         = 5,
+    TestRumble           = 6,
 };
 
 struct ProtocolDispatchContext {
@@ -36,6 +37,9 @@ struct ProtocolDispatchResult {
     bool ok = false;
     ProtocolAction action = ProtocolAction::None;
     R2MoteConfig updated_config{};   // Valid when action == SaveConfig
+    uint8_t rumble_weak = 180;       // Valid when action == TestRumble
+    uint8_t rumble_strong = 180;     // Valid when action == TestRumble
+    uint16_t rumble_duration_ms = 200;
     char response_json[kProtocolJsonBufSize] = {};
     char framed_line[kProtocolJsonBufSize + 24] = {};  // "R2MOTE:<json>@XX\r\n"
 };
@@ -79,6 +83,12 @@ size_t serializeStatusJson(const SystemHealthState& st,
 ConfigValidationResult applyJsonConfigPatch(const char* json,
                                             const R2MoteConfig& base_cfg,
                                             R2MoteConfig* out_cfg);
+
+// Parses optional TEST_RUMBLE / POST /api/rumble/test JSON payload (defaults: weak=180, strong=180, duration_ms=200).
+ConfigValidationResult parseTestRumbleJson(const char* json,
+                                           uint8_t* out_weak,
+                                           uint8_t* out_strong,
+                                           uint16_t* out_duration_ms);
 
 // Dispatches a single incoming UART0 line (ignores non-"R2MOTE:" lines cleanly).
 void dispatchWebSerialLine(const char* raw_line,

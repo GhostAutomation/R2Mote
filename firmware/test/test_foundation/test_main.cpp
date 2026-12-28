@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #if __has_include(<unity.h>)
 #include <unity.h>
@@ -37,6 +38,7 @@ static int g_tests_failed = 0;
 
 #define TEST_ASSERT_FALSE(cond) TEST_ASSERT_TRUE(!(cond))
 #define TEST_ASSERT_EQUAL(exp, act) TEST_ASSERT_TRUE((exp) == (act))
+#define TEST_ASSERT_EQUAL_INT16(exp, act) TEST_ASSERT_TRUE(static_cast<int16_t>(exp) == static_cast<int16_t>(act))
 #define TEST_ASSERT_EQUAL_UINT8(exp, act) TEST_ASSERT_TRUE(static_cast<uint8_t>(exp) == static_cast<uint8_t>(act))
 #define TEST_ASSERT_EQUAL_UINT16(exp, act) TEST_ASSERT_TRUE(static_cast<uint16_t>(exp) == static_cast<uint16_t>(act))
 #define TEST_ASSERT_EQUAL_UINT32(exp, act) TEST_ASSERT_TRUE(static_cast<uint32_t>(exp) == static_cast<uint32_t>(act))
@@ -48,6 +50,7 @@ static int g_tests_failed = 0;
 #include "r2mote_adc_math.h"
 #include "r2mote_button.h"
 #include "r2mote_crsf_frames.h"
+#include "r2mote_gamepad.h"
 #include "r2mote_led.h"
 #include "r2mote_nvs.h"
 #include "r2mote_protocol.h"
@@ -60,6 +63,66 @@ void tearDown(void) {}
 namespace {
 
 using namespace r2mote;
+
+// Deterministic spy/mock for Bluepad32 native uni_bt_allowlist & scan/disconnect operations
+class MockBluepadRadioOps final : public BluepadRadioOps {
+public:
+    bool allowlist_enabled = false;
+    std::vector<uint8_t> allowlist_flat_macs;  // 6 bytes per entry
+    bool scanning = false;
+    int start_scan_calls = 0;
+    int stop_scan_calls = 0;
+    int disconnect_calls = 0;
+    int last_disconnected_idx = -1;
+    int persist_calls = 0;
+    R2MoteConfig last_persisted_cfg{};
+
+    void allowlistRemoveAll() override {
+        allowlist_flat_macs.clear();
+    }
+
+    void allowlistAddAddr(const uint8_t mac[kPairedMacLen]) override {
+        allowlist_flat_macs.insert(allowlist_flat_macs.end(), mac, mac + kPairedMacLen);
+    }
+
+    void allowlistSetEnabled(bool enabled) override {
+        allowlist_enabled = enabled;
+    }
+
+    void startScanningAndAutoconnect() override {
+        scanning = true;
+        ++start_scan_calls;
+    }
+
+    void stopScanning() override {
+        scanning = false;
+        ++stop_scan_calls;
+    }
+
+    void disconnectDevice(int device_idx) override {
+        ++disconnect_calls;
+        last_disconnected_idx = device_idx;
+    }
+
+    bool persistPairedConfig(const R2MoteConfig& updated_cfg) override {
+        ++persist_calls;
+        last_persisted_cfg = updated_cfg;
+        return true;
+    }
+
+    size_t allowlistCount() const {
+        return allowlist_flat_macs.size() / kPairedMacLen;
+    }
+
+    bool allowlistContains(const uint8_t mac[kPairedMacLen]) const {
+        for (size_t off = 0; off + kPairedMacLen <= allowlist_flat_macs.size(); off += kPairedMacLen) {
+            if (std::memcmp(&allowlist_flat_macs[off], mac, kPairedMacLen) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
 
 // Helper building a synthetic 512-byte ESP-IDF firmware.bin header with sentinel at 0x120
 void buildMockFirmwareHeader(uint8_t out_bin[512],
@@ -84,14 +147,12 @@ void buildMockFirmwareHeader(uint8_t out_bin[512],
 }
 
 void test_gpio_pin_constraints(void) {
-    // Silicon trap pins must be rejected
     const int traps[] = {0, 6, 7, 8, 9, 10, 11, 12};
     for (int p : traps) {
         TEST_ASSERT_TRUE(pin_checks::isSiliconTrapPin(p));
         TEST_ASSERT_FALSE(pin_checks::isValidR2MotePin(p));
     }
 
-    // Shared pins match ADR 0007
     TEST_ASSERT_EQUAL(1, PIN_USB_TXD0);
     TEST_ASSERT_EQUAL(3, PIN_USB_RXD0);
     TEST_ASSERT_EQUAL(2, PIN_LED_STATUS);
@@ -151,9 +212,8 @@ void test_nvs_defaults_and_validation(void) {
     TEST_ASSERT_TRUE(validateConfig(lite_cfg).ok);
     TEST_ASSERT_TRUE(validateConfig(rx_cfg).ok);
 
-    // Reject out-of-range fields
     R2MoteConfig bad = lite_cfg;
-    bad.telem_ratio = 64;  // 1:64 forbidden per ADR 0001 FIFO hygiene
+    bad.telem_ratio = 64;
     TEST_ASSERT_FALSE(validateConfig(bad).ok);
     TEST_ASSERT_EQUAL_STRING("telem_ratio", validateConfig(bad).failed_field);
 
@@ -163,16 +223,15 @@ void test_nvs_defaults_and_validation(void) {
     TEST_ASSERT_EQUAL_STRING("can_kbps", validateConfig(bad).failed_field);
 
     bad = rx_cfg;
-    bad.fs_timeout_ms = 100;  // Below 150 ms minimum
+    bad.fs_timeout_ms = 100;
     TEST_ASSERT_FALSE(validateConfig(bad).ok);
     TEST_ASSERT_EQUAL_STRING("fs_timeout_ms", validateConfig(bad).failed_field);
 
     bad = lite_cfg;
-    std::snprintf(bad.wifi_pass, sizeof(bad.wifi_pass), "%s", "short");  // < 8 WPA2 chars
+    std::snprintf(bad.wifi_pass, sizeof(bad.wifi_pass), "%s", "short");
     TEST_ASSERT_FALSE(validateConfig(bad).ok);
     TEST_ASSERT_EQUAL_STRING("wifi_pass", validateConfig(bad).failed_field);
 
-    // Per-category rumble toggles & compile-time -DR2MOTE_ENABLE_RUMBLE=0/1 gate
     R2MoteConfig rmb = lite_cfg;
 #if defined(R2MOTE_ENABLE_RUMBLE) && (R2MOTE_ENABLE_RUMBLE == 0)
     TEST_ASSERT_FALSE(rmb.isCategoryRumbleEnabled(RumbleCategory::RfFailsafe));
@@ -186,7 +245,6 @@ void test_nvs_defaults_and_validation(void) {
     TEST_ASSERT_FALSE(rmb.isCategoryRumbleEnabled(RumbleCategory::DroidAlarm));
 #endif
 
-    // MAC parse/format roundtrip
     uint8_t mac[6] = {};
     TEST_ASSERT_TRUE(parseMacColonHex("A4:C1:38:09:FE:12", mac));
     char mac_out[18] = {};
@@ -203,14 +261,12 @@ void test_ota_sentinel_stream_validator_and_rtc_token(void) {
     buildMockFirmwareHeader(valid_lite_bin, kEspImageHeaderMagic, kEspAppDescMagic,
                             kR2MoteSentinelMagic, "R2MOTE_LITE");
 
-    // 1. Single-chunk validation on matching role
     OtaSentinelStreamValidator lite_val("R2MOTE_LITE");
     TEST_ASSERT_EQUAL(OtaSentinelStatus::Valid, lite_val.feed(valid_lite_bin, sizeof(valid_lite_bin)));
     TEST_ASSERT_EQUAL_STRING("R2MOTE_LITE", lite_val.parsedSentinel().role);
     TEST_ASSERT_EQUAL_STRING("0.1.0-test", lite_val.parsedSentinel().fw_version);
     TEST_ASSERT_EQUAL(OtaSentinelStatus::Valid, lite_val.finishStream());
 
-    // 2. Fragmented 17-byte micro-chunk streaming validation
     OtaSentinelStreamValidator frag_val("R2MOTE_LITE");
     size_t offset = 0;
     OtaSentinelStatus last_st = OtaSentinelStatus::NeedMoreBytes;
@@ -225,12 +281,10 @@ void test_ota_sentinel_stream_validator_and_rtc_token(void) {
         }
     }
 
-    // 3. Reject cross-board flashing (Lite image uploaded to RX board!)
     OtaSentinelStreamValidator rx_val("R2MOTE_RX");
     TEST_ASSERT_EQUAL(OtaSentinelStatus::RoleMismatch,
                       rx_val.feed(valid_lite_bin, sizeof(valid_lite_bin)));
 
-    // 4. Reject bad 0xBEEFCAFE sentinel magic
     uint8_t bad_magic_bin[512] = {};
     buildMockFirmwareHeader(bad_magic_bin, kEspImageHeaderMagic, kEspAppDescMagic,
                             0xDEADBEEFu, "R2MOTE_LITE");
@@ -238,17 +292,14 @@ void test_ota_sentinel_stream_validator_and_rtc_token(void) {
     TEST_ASSERT_EQUAL(OtaSentinelStatus::BadSentinelMagic,
                       bad_magic_val.feed(bad_magic_bin, sizeof(bad_magic_bin)));
 
-    // 5. Reject non-ESP image on very first byte
-    uint8_t garbage[64] = {0x50, 0x4B, 0x03, 0x04};  // ZIP magic instead of 0xE9
+    uint8_t garbage[64] = {0x50, 0x4B, 0x03, 0x04};
     OtaSentinelStreamValidator zip_val("R2MOTE_LITE");
     TEST_ASSERT_EQUAL(OtaSentinelStatus::BadEspImageHeader, zip_val.feed(garbage, sizeof(garbage)));
 
-    // 6. Reject truncated image (< 0x160 bytes)
     OtaSentinelStreamValidator trunc_val("R2MOTE_LITE");
     TEST_ASSERT_EQUAL(OtaSentinelStatus::NeedMoreBytes, trunc_val.feed(valid_lite_bin, 200));
     TEST_ASSERT_EQUAL(OtaSentinelStatus::TruncatedImage, trunc_val.finishStream());
 
-    // 7. RTC_NOINIT_ATTR Maintenance Mode token XOR integrity & clear
     RtcMaintenanceToken tok = makeMaintenanceToken(MaintenanceEntryReason::ButtonHold5s);
     TEST_ASSERT_TRUE(isValidMaintenanceToken(tok));
     tok.checksum_xor ^= 0x01u;
@@ -263,41 +314,35 @@ void test_button_hold_fsm(void) {
     ButtonHoldFsm btn(ButtonHoldFsm::kBindWifiHoldMs);
     btn.reset(0, /*raw_pressed_at_boot=*/false);
 
-    // 1. Sub-debounce bounce (< 30 ms) produces no event
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(10, true, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(25, false, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(60, false, false));
 
-    // 2. Disarmed short press (250 ms) fires ShortPress on release
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(100, true, false));
-    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(135, true, false));   // debounced pressed at t=135
+    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(135, true, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(350, false, false));
     TEST_ASSERT_EQUAL(ButtonEvent::ShortPress, btn.update(385, false, false));
 
-    // 3. Disarmed 5,000 ms hold fires LongHold immediately at threshold and NO ShortPress on release
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(1000, true, false));
-    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(1035, true, false));  // stable press start = 1035
-    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(6034, true, false));  // 4,999 ms -> not yet
-    TEST_ASSERT_EQUAL(ButtonEvent::LongHold, btn.update(6035, true, false));  // 5,000 ms -> fires!
-    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(6500, true, false));      // does not re-fire
+    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(1035, true, false));
+    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(6034, true, false));
+    TEST_ASSERT_EQUAL(ButtonEvent::LongHold, btn.update(6035, true, false));
+    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(6500, true, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(6600, false, false));
-    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(6640, false, false));     // clean release
+    TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(6640, false, false));
 
-    // 4. Armed safety lock: neither ShortPress nor 5s LongHold ever fires while armed!
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(7000, true, /*is_armed=*/true));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(7035, true, /*is_armed=*/true));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(12500, true, /*is_armed=*/true));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(12600, false, /*is_armed=*/true));
     TEST_ASSERT_EQUAL(ButtonEvent::None, btn.update(12640, false, /*is_armed=*/false));
 
-    // 5. Post-reboot held-at-boot guard (finger still holding GPIO35 on Maintenance Mode boot)
     ButtonHoldFsm boot_held_btn(ButtonHoldFsm::kBindWifiHoldMs);
     boot_held_btn.reset(0, /*raw_pressed_at_boot=*/true);
     TEST_ASSERT_EQUAL(ButtonEvent::None, boot_held_btn.update(100, true, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, boot_held_btn.update(6000, true, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, boot_held_btn.update(6100, false, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, boot_held_btn.update(6140, false, false));
-    // Subsequent fresh short press DOES fire ShortPress cleanly
     TEST_ASSERT_EQUAL(ButtonEvent::None, boot_held_btn.update(6200, true, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, boot_held_btn.update(6235, true, false));
     TEST_ASSERT_EQUAL(ButtonEvent::None, boot_held_btn.update(6400, false, false));
@@ -305,16 +350,14 @@ void test_button_hold_fsm(void) {
 }
 
 void test_adc_pwr_scaling_and_soc(void) {
-    // R2Mote Lite 2:1 (100k/100k) 1S scaling
     TEST_ASSERT_EQUAL_UINT16(4200, scaleLiteBatteryMv(2100));
     TEST_ASSERT_EQUAL_UINT16(3700, scaleLiteBatteryMv(1850));
     TEST_ASSERT_EQUAL_UINT8(100, estimate1sBatteryPct(4200));
     TEST_ASSERT_EQUAL_UINT8(50, estimate1sBatteryPct(3700));
     TEST_ASSERT_EQUAL_UINT8(25, estimate1sBatteryPct(3600));
     TEST_ASSERT_EQUAL_UINT8(0, estimate1sBatteryPct(3300));
-    TEST_ASSERT_EQUAL_UINT8(0, estimate1sBatteryPct(0));  // USB-only with SW_PWR OFF
+    TEST_ASSERT_EQUAL_UINT8(0, estimate1sBatteryPct(0));
 
-    // R2Mote RX 11:1 (100k/10k) droid rail scaling (12 V & 24 V 6S LiPo/LiFePO4)
     TEST_ASSERT_EQUAL_UINT16(12100, scaleRxVinMv(1100));
     TEST_ASSERT_EQUAL_UINT16(25300, scaleRxVinMv(2300));
     TEST_ASSERT_EQUAL_UINT16(29150, scaleRxVinMv(2650));
@@ -332,7 +375,18 @@ void test_webserial_protocol_codec_and_commands(void) {
     ctx.status.self_test_passed = true;
     ctx.status.power_rail_mv = 3980;
     ctx.status.lite_battery_pct = 86;
+    ctx.status.uptime_ms = 5200;
     ctx.status.armed = false;
+    ctx.status.gamepad.connected = true;
+    ctx.status.gamepad.armed = true;
+    ctx.status.gamepad.transport = GamepadTransport::BluetoothBle;
+    ctx.status.gamepad.lx = -12345;
+    ctx.status.gamepad.ry = 22000;
+    ctx.status.gamepad.lt = 128;
+    ctx.status.gamepad.rt = 1023;
+    ctx.status.gamepad.buttons = static_cast<uint16_t>(R2Btn::A | R2Btn::Menu);
+    ctx.status.gamepad.battery_pct = 78;
+    ctx.status.gamepad.last_packet_ms = 5192;
 
     ProtocolDispatchResult res{};
 
@@ -348,7 +402,6 @@ void test_webserial_protocol_codec_and_commands(void) {
     TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"id\":7"));
     TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"sentinel_magic\":\"0xBEEFCAFE\""));
 
-    // Verify outbound frame round-trips through unwrapWebSerialFrame + CRC8 check
     char unwrapped[kWebSerialMaxLineLen] = {};
     bool is_frame = false;
     bool crc_bad = false;
@@ -386,13 +439,53 @@ void test_webserial_protocol_codec_and_commands(void) {
     TEST_ASSERT_EQUAL(ProtocolAction::None, res.action);
     TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"field\":\"can_kbps\""));
 
-    // 6. ENTER_MAINTENANCE & ENTER_ELRS_PASSTHROUGH & TRIGGER_ELRS_WIFI & REBOOT respect armed state
+    // 6. GET_STATUS includes full "gamepad" telemetry object (#14/#17)
+    dispatchWebSerialLine("R2MOTE:{\"cmd\":\"GET_STATUS\",\"id\":9}\n", ctx, &res);
+    TEST_ASSERT_TRUE(res.ok);
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"vbat_mv\":3980"));
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"gamepad\":{\"connected\":true,\"armed\":true,\"transport\":\"ble\""));
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"lx\":-12345"));
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"ry\":22000"));
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"rt\":1023"));
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"battery_pct\":78"));
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"age_ms\":8}"));
+
+    // 7. TEST_RUMBLE disarmed command (#14/#17)
+    dispatchWebSerialLine(
+        "R2MOTE:{\"cmd\":\"TEST_RUMBLE\",\"id\":11,\"weak\":180,\"strong\":210,\"duration_ms\":200}\n",
+        ctx, &res);
+    TEST_ASSERT_TRUE(res.ok);
+    TEST_ASSERT_EQUAL(ProtocolAction::TestRumble, res.action);
+    TEST_ASSERT_EQUAL_UINT8(180, res.rumble_weak);
+    TEST_ASSERT_EQUAL_UINT8(210, res.rumble_strong);
+    TEST_ASSERT_EQUAL_UINT16(200, res.rumble_duration_ms);
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"gamepad_connected\":true"));
+
+    // Reject invalid TEST_RUMBLE duration
+    dispatchWebSerialLine("R2MOTE:{\"cmd\":\"TEST_RUMBLE\",\"duration_ms\":5000}\n", ctx, &res);
+    TEST_ASSERT_FALSE(res.ok);
+    TEST_ASSERT_EQUAL(ProtocolAction::None, res.action);
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"field\":\"duration_ms\""));
+
+    // Reject TEST_RUMBLE on R2Mote RX role
+    ProtocolDispatchContext rx_ctx = ctx;
+    rx_ctx.info.role = BoardRole::Rx;
+    dispatchWebSerialLine("R2MOTE:{\"cmd\":\"TEST_RUMBLE\"}\n", rx_ctx, &res);
+    TEST_ASSERT_FALSE(res.ok);
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"error\":\"unsupported_role\""));
+
+    // 8. Disarmed-only commands respect system armed state
     dispatchWebSerialLine("R2MOTE:{\"cmd\":\"ENTER_MAINTENANCE\"}\n", ctx, &res);
     TEST_ASSERT_TRUE(res.ok);
     TEST_ASSERT_EQUAL(ProtocolAction::EnterMaintenance, res.action);
 
     ctx.status.armed = true;
     dispatchWebSerialLine("R2MOTE:{\"cmd\":\"ENTER_MAINTENANCE\"}\n", ctx, &res);
+    TEST_ASSERT_FALSE(res.ok);
+    TEST_ASSERT_EQUAL(ProtocolAction::None, res.action);
+    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"error\":\"armed\""));
+
+    dispatchWebSerialLine("R2MOTE:{\"cmd\":\"TEST_RUMBLE\",\"weak\":180,\"strong\":180,\"duration_ms\":200}\n", ctx, &res);
     TEST_ASSERT_FALSE(res.ok);
     TEST_ASSERT_EQUAL(ProtocolAction::None, res.action);
     TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"error\":\"armed\""));
@@ -408,10 +501,6 @@ void test_webserial_protocol_codec_and_commands(void) {
     dispatchWebSerialLine("R2MOTE:{\"cmd\":\"TRIGGER_ELRS_WIFI\"}\n", ctx, &res);
     TEST_ASSERT_TRUE(res.ok);
     TEST_ASSERT_EQUAL(ProtocolAction::TriggerElrsWifi, res.action);
-
-    dispatchWebSerialLine("R2MOTE:{\"cmd\":\"GET_STATUS\"}\n", ctx, &res);
-    TEST_ASSERT_TRUE(res.ok);
-    TEST_ASSERT_NOT_NULL(std::strstr(res.response_json, "\"vbat_mv\":3980"));
 }
 
 void test_led_patterns_and_crsf_frames(void) {
@@ -445,7 +534,6 @@ void test_led_patterns_and_crsf_frames(void) {
     TEST_ASSERT_EQUAL_UINT8('b', bl_frame[3]);
     TEST_ASSERT_EQUAL_UINT8('l', bl_frame[4]);
 
-    // Verify 10-bit BatteryPackTelemetry bit-packing roundtrip (ADR 0005 0x5201)
     BatteryPackTelemetry pack{};
     pack.present = true;
     pack.level = 2;
@@ -456,6 +544,321 @@ void test_led_patterns_and_crsf_frames(void) {
     TEST_ASSERT_EQUAL_UINT8(2, unpacked.level);
     TEST_ASSERT_EQUAL_UINT8(84, unpacked.pct);
     TEST_ASSERT_EQUAL_UINT16(25100, unpacked.millivolts);
+}
+
+void test_gamepad_deadzone_inversion_triggers_and_buttons(void) {
+    // 1. 0% deadzone: exact endpoints & monotonic full-range mapping (-512..+511 -> -32767..+32767)
+    TEST_ASSERT_EQUAL_INT16(0, normalizeBluepadAxis(0, 0, false));
+    TEST_ASSERT_EQUAL_INT16(-32767, normalizeBluepadAxis(-512, 0, false));
+    TEST_ASSERT_EQUAL_INT16(32767, normalizeBluepadAxis(511, 0, false));
+    TEST_ASSERT_EQUAL_INT16(32767, normalizeBluepadAxis(-512, 0, /*invert=*/true));
+    TEST_ASSERT_EQUAL_INT16(-32767, normalizeBluepadAxis(511, 0, /*invert=*/true));
+
+    // 2. Smooth rescaled 5% deadzone: zero inside deadband, zero step-jump right outside, full scale at +/-512/511
+    TEST_ASSERT_EQUAL_INT16(0, normalizeBluepadAxis(25, 5, false));
+    TEST_ASSERT_EQUAL_INT16(0, normalizeBluepadAxis(-25, 5, false));
+    const int16_t edge_pos_5 = normalizeBluepadAxis(26, 5, false);
+    const int16_t edge_neg_5 = normalizeBluepadAxis(-26, 5, false);
+    TEST_ASSERT_TRUE(edge_pos_5 > 0 && edge_pos_5 < 120);   // Smooth start near 0 (zero jump!)
+    TEST_ASSERT_TRUE(edge_neg_5 < 0 && edge_neg_5 > -120);
+    TEST_ASSERT_EQUAL_INT16(32767, normalizeBluepadAxis(511, 5, false));
+    TEST_ASSERT_EQUAL_INT16(-32767, normalizeBluepadAxis(-512, 5, false));
+
+    // 3. Smooth rescaled 30% deadzone + monotonicity across entire [-512, +511] sweep
+    TEST_ASSERT_EQUAL_INT16(0, normalizeBluepadAxis(153, 30, false));
+    TEST_ASSERT_EQUAL_INT16(0, normalizeBluepadAxis(-153, 30, false));
+    const int16_t edge_pos_30 = normalizeBluepadAxis(154, 30, false);
+    TEST_ASSERT_TRUE(edge_pos_30 > 0 && edge_pos_30 < 150);
+    TEST_ASSERT_EQUAL_INT16(32767, normalizeBluepadAxis(511, 30, false));
+    TEST_ASSERT_EQUAL_INT16(-32767, normalizeBluepadAxis(-512, 30, false));
+
+    int16_t prev = normalizeBluepadAxis(-512, 30, false);
+    for (int32_t raw = -511; raw <= 511; ++raw) {
+        const int16_t cur = normalizeBluepadAxis(raw, 30, false);
+        TEST_ASSERT_TRUE(cur >= prev);
+        prev = cur;
+    }
+
+    // 4. Lossless 10-bit triggers (0..1023)
+    TEST_ASSERT_EQUAL_UINT16(0, normalizeBluepadTrigger(-10));
+    TEST_ASSERT_EQUAL_UINT16(0, normalizeBluepadTrigger(0));
+    TEST_ASSERT_EQUAL_UINT16(512, normalizeBluepadTrigger(512));
+    TEST_ASSERT_EQUAL_UINT16(1023, normalizeBluepadTrigger(1023));
+    TEST_ASSERT_EQUAL_UINT16(1023, normalizeBluepadTrigger(2048));
+
+    // 5. All 16 Xbox + PlayStation buttons map cleanly to R2Btn (including asymmetric D-pad & Misc bits)
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::A, mapBluepadButtonsToR2Mask(BluepadBits::kButtonA, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::B, mapBluepadButtonsToR2Mask(BluepadBits::kButtonB, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::X, mapBluepadButtonsToR2Mask(BluepadBits::kButtonX, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::Y, mapBluepadButtonsToR2Mask(BluepadBits::kButtonY, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::LB, mapBluepadButtonsToR2Mask(BluepadBits::kButtonShoulderL, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::RB, mapBluepadButtonsToR2Mask(BluepadBits::kButtonShoulderR, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::L3, mapBluepadButtonsToR2Mask(BluepadBits::kButtonThumbL, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::R3, mapBluepadButtonsToR2Mask(BluepadBits::kButtonThumbR, 0, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::DpadUp, mapBluepadButtonsToR2Mask(0, BluepadBits::kDpadUp, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::DpadDown, mapBluepadButtonsToR2Mask(0, BluepadBits::kDpadDown, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::DpadLeft, mapBluepadButtonsToR2Mask(0, BluepadBits::kDpadLeft, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::DpadRight, mapBluepadButtonsToR2Mask(0, BluepadBits::kDpadRight, 0));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::View, mapBluepadButtonsToR2Mask(0, 0, BluepadBits::kMiscSelect));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::Menu, mapBluepadButtonsToR2Mask(0, 0, BluepadBits::kMiscStart));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::Guide, mapBluepadButtonsToR2Mask(0, 0, BluepadBits::kMiscSystem));
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::AuxShare, mapBluepadButtonsToR2Mask(0, 0, BluepadBits::kMiscCapture));
+
+    const uint16_t all_16 = mapBluepadButtonsToR2Mask(
+        BluepadBits::kButtonA | BluepadBits::kButtonB | BluepadBits::kButtonX | BluepadBits::kButtonY |
+            BluepadBits::kButtonShoulderL | BluepadBits::kButtonShoulderR |
+            BluepadBits::kButtonThumbL | BluepadBits::kButtonThumbR,
+        BluepadBits::kDpadUp | BluepadBits::kDpadDown | BluepadBits::kDpadLeft | BluepadBits::kDpadRight,
+        BluepadBits::kMiscSelect | BluepadBits::kMiscStart | BluepadBits::kMiscSystem | BluepadBits::kMiscCapture);
+    TEST_ASSERT_EQUAL_UINT16(0xFFFFu, all_16);
+}
+
+void test_gamepad_battery_normalization(void) {
+    // 1. Unknown sentinel (255)
+    TEST_ASSERT_EQUAL_UINT8(255, normalizeBluepadBattery(255, false, false));
+    TEST_ASSERT_EQUAL_UINT8(255, normalizeBluepadBattery(255, true, false));
+    TEST_ASSERT_EQUAL_UINT8(255, normalizeBluepadBattery(255, false, true));
+
+    // 2. BLE GATT 0x180F 0..100% <-> Bluepad32 0..254 roundtrip is 100% lossless for every integer 0..100
+    for (uint16_t pct = 0; pct <= 100; ++pct) {
+        const uint8_t raw254 = encodeBlePctToBluepadBattery(static_cast<uint8_t>(pct));
+        TEST_ASSERT_TRUE(raw254 <= 254u);
+        TEST_ASSERT_EQUAL_UINT8(pct, normalizeBluepadBattery(raw254, false, false));
+    }
+
+    // 3. Direct 0..100% flag mode
+    TEST_ASSERT_EQUAL_UINT8(0, normalizeBluepadBattery(0, /*direct_pct_mode=*/true, false));
+    TEST_ASSERT_EQUAL_UINT8(42, normalizeBluepadBattery(42, /*direct_pct_mode=*/true, false));
+    TEST_ASSERT_EQUAL_UINT8(100, normalizeBluepadBattery(100, /*direct_pct_mode=*/true, false));
+    TEST_ASSERT_EQUAL_UINT8(255, normalizeBluepadBattery(150, /*direct_pct_mode=*/true, false));
+
+    // 4. Sony DualShock 4 / DualSense (0=unavailable, 1..251 -> 0..100%)
+    TEST_ASSERT_EQUAL_UINT8(255, normalizeBluepadBattery(0, false, /*sony_ds_scale=*/true));
+    TEST_ASSERT_EQUAL_UINT8(0, normalizeBluepadBattery(1, false, /*sony_ds_scale=*/true));
+    TEST_ASSERT_EQUAL_UINT8(20, normalizeBluepadBattery(51, false, /*sony_ds_scale=*/true));
+    TEST_ASSERT_EQUAL_UINT8(50, normalizeBluepadBattery(126, false, /*sony_ds_scale=*/true));
+    TEST_ASSERT_EQUAL_UINT8(100, normalizeBluepadBattery(251, false, /*sony_ds_scale=*/true));
+}
+
+void test_convention_lock_allowlist_and_pair_window(void) {
+    MockBluepadRadioOps ops;
+    LiteGamepadEngine engine;
+
+    const uint8_t neighbor_mac[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x99};
+    const uint8_t xbox_ble_mac[6] = {0xA4, 0xC1, 0x38, 0x19, 0x14, 0x01};
+    const uint8_t ps5_mac[6]      = {0xBC, 0x05, 0x4C, 0x0C, 0xE6, 0x77};
+
+    // 1. Fresh unconfigured board at a convention (lock_enabled == 1, paired_mac == 00:00:00:00:00:00):
+    //    Scanning stays on, allowlist is enabled & empty, and ANY neighbor controller is rejected!
+    R2MoteConfig cfg = R2MoteConfig::defaultsForRole(BoardRole::Lite);
+    TEST_ASSERT_EQUAL_UINT8(1, cfg.lock_enabled);
+    TEST_ASSERT_FALSE(cfg.hasPairedMac());
+
+    engine.init(cfg, &ops, /*now_ms=*/100, /*raw_pair_pressed_at_boot=*/false);
+    TEST_ASSERT_TRUE(ops.allowlist_enabled);
+    TEST_ASSERT_EQUAL(0u, ops.allowlistCount());
+    TEST_ASSERT_TRUE(ops.scanning);
+
+    TEST_ASSERT_FALSE(engine.onDeviceDiscovered(neighbor_mac));
+    TEST_ASSERT_FALSE(engine.onDeviceConnected(0, neighbor_mac, GamepadTransport::BluetoothBle, 200));
+    TEST_ASSERT_EQUAL(1, ops.disconnect_calls);
+    TEST_ASSERT_EQUAL(0, ops.persist_calls);  // Zero NVS writes on rejected neighbor!
+
+    // 2. Hold PAIR (GPIO36) for 3,000 ms while disarmed -> opens 30,000 ms exclusive pairing window
+    engine.tick(300, /*raw_pair_pressed=*/true, /*is_armed=*/false);
+    engine.tick(335, /*raw_pair_pressed=*/true, /*is_armed=*/false);   // debounced press start @ 335
+    engine.tick(3334, /*raw_pair_pressed=*/true, /*is_armed=*/false);  // 2,999 ms -> not yet
+    TEST_ASSERT_FALSE(engine.isPairingActive());
+    engine.tick(3335, /*raw_pair_pressed=*/true, /*is_armed=*/false);  // 3,000 ms -> enters pairing!
+    TEST_ASSERT_TRUE(engine.isPairingActive());
+    TEST_ASSERT_FALSE(ops.allowlist_enabled);
+    TEST_ASSERT_TRUE(ops.scanning);
+    engine.tick(3400, /*raw_pair_pressed=*/false, /*is_armed=*/false);
+    engine.tick(3440, /*raw_pair_pressed=*/false, /*is_armed=*/false);
+
+    // 3. Xbox BLE controller connects inside the 30s window -> saves MAC to NVS, locks allowlist, stops scan!
+    TEST_ASSERT_TRUE(engine.onDeviceDiscovered(xbox_ble_mac));
+    TEST_ASSERT_TRUE(engine.onDeviceConnected(0, xbox_ble_mac, GamepadTransport::BluetoothBle, 4000));
+    TEST_ASSERT_TRUE(engine.onDeviceReady(0, xbox_ble_mac, GamepadTransport::BluetoothBle, 4100));
+
+    TEST_ASSERT_FALSE(engine.isPairingActive());
+    TEST_ASSERT_EQUAL(1, ops.persist_calls);
+    TEST_ASSERT_EQUAL_UINT8(1, ops.last_persisted_cfg.lock_enabled);
+    TEST_ASSERT_TRUE(std::memcmp(ops.last_persisted_cfg.paired_mac, xbox_ble_mac, 6) == 0);
+    TEST_ASSERT_TRUE(ops.allowlist_enabled);
+    TEST_ASSERT_EQUAL(1u, ops.allowlistCount());
+    TEST_ASSERT_TRUE(ops.allowlistContains(xbox_ble_mac));
+    TEST_ASSERT_FALSE(ops.scanning);  // 100% of 2.4 GHz airtime freed while driving!
+
+    // 4. Xbox BLE controller powers off / disconnects -> immediately resumes allowlisted scan for BLE reconnect!
+    engine.onDeviceDisconnected(0, 8000);
+    TEST_ASSERT_TRUE(ops.allowlist_enabled);
+    TEST_ASSERT_TRUE(ops.allowlistContains(xbox_ble_mac));
+    TEST_ASSERT_TRUE(ops.scanning);
+
+    // Neighbor PS5 pad cannot sneak in during allowlisted reconnection scan, while Xbox BLE reconnects seamlessly!
+    TEST_ASSERT_FALSE(engine.onDeviceDiscovered(neighbor_mac));
+    TEST_ASSERT_TRUE(engine.onDeviceDiscovered(xbox_ble_mac));
+    TEST_ASSERT_TRUE(engine.onDeviceConnected(0, xbox_ble_mac, GamepadTransport::BluetoothBle, 9000));
+    TEST_ASSERT_TRUE(engine.onDeviceReady(0, xbox_ble_mac, GamepadTransport::BluetoothBle, 9050));
+    TEST_ASSERT_FALSE(ops.scanning);
+
+    // 5. Armed PAIR lock: holding PAIR for 3+ seconds while armed is 100% ignored!
+    engine.tick(10000, /*raw_pair_pressed=*/true, /*is_armed=*/true);
+    engine.tick(10035, /*raw_pair_pressed=*/true, /*is_armed=*/true);
+    engine.tick(14000, /*raw_pair_pressed=*/true, /*is_armed=*/true);
+    TEST_ASSERT_FALSE(engine.isPairingActive());
+    TEST_ASSERT_TRUE(engine.isBluetoothConnected());
+    engine.tick(14100, /*raw_pair_pressed=*/false, /*is_armed=*/false);
+    engine.tick(14140, /*raw_pair_pressed=*/false, /*is_armed=*/false);
+
+    // 6. Disarmed 3s PAIR hold while a pad IS connected -> disconnects old pad & opens 30s window;
+    //    if 30,000 ms expires with NO new pad connected, restores previous Xbox MAC allowlist & scan!
+    const int prev_disc = ops.disconnect_calls;
+    engine.tick(15000, /*raw_pair_pressed=*/true, /*is_armed=*/false);
+    engine.tick(15035, /*raw_pair_pressed=*/true, /*is_armed=*/false);
+    engine.tick(18035, /*raw_pair_pressed=*/true, /*is_armed=*/false);
+    TEST_ASSERT_TRUE(engine.isPairingActive());
+    TEST_ASSERT_EQUAL(prev_disc + 1, ops.disconnect_calls);
+    TEST_ASSERT_FALSE(ops.allowlist_enabled);
+    TEST_ASSERT_TRUE(ops.scanning);
+    engine.tick(18100, /*raw_pair_pressed=*/false, /*is_armed=*/false);
+    engine.tick(18140, /*raw_pair_pressed=*/false, /*is_armed=*/false);
+
+    // Advance 29,999 ms -> still pairing; 30,000 ms -> times out and restores xbox_ble_mac!
+    engine.tick(48034, false, false);
+    TEST_ASSERT_TRUE(engine.isPairingActive());
+    engine.tick(48035, false, false);
+    TEST_ASSERT_FALSE(engine.isPairingActive());
+    TEST_ASSERT_TRUE(ops.allowlist_enabled);
+    TEST_ASSERT_TRUE(ops.allowlistContains(xbox_ble_mac));
+    TEST_ASSERT_TRUE(ops.scanning);
+    TEST_ASSERT_EQUAL(1, ops.persist_calls);  // Zero extra NVS wear on timeout!
+
+    // 7. Bench unlocked mode (lock_enabled == 0): accepts any controller, stops scan when connected
+    R2MoteConfig unlocked_cfg = engine.activeConfig();
+    unlocked_cfg.lock_enabled = 0;
+    engine.applyConfig(unlocked_cfg, 50000);
+    TEST_ASSERT_FALSE(ops.allowlist_enabled);
+    TEST_ASSERT_TRUE(ops.scanning);
+    TEST_ASSERT_TRUE(engine.onDeviceDiscovered(ps5_mac));
+    TEST_ASSERT_TRUE(engine.onDeviceConnected(0, ps5_mac, GamepadTransport::BluetoothClassic, 50100));
+    TEST_ASSERT_TRUE(engine.onDeviceReady(0, ps5_mac, GamepadTransport::BluetoothClassic, 50150));
+    TEST_ASSERT_FALSE(ops.scanning);
+}
+
+void test_hop1_freshness_watchdog_anti_lurch_and_clicks(void) {
+    MockBluepadRadioOps ops;
+    LiteGamepadEngine engine;
+
+    const uint8_t pad_mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01};
+    R2MoteConfig cfg = R2MoteConfig::defaultsForRole(BoardRole::Lite);
+    std::memcpy(cfg.paired_mac, pad_mac, 6);
+    cfg.deadzone_pct = 5;
+    cfg.axis_inv_mask = (1u << 1);  // Invert LY
+
+    engine.init(cfg, &ops, 0, false);
+    TEST_ASSERT_TRUE(engine.onDeviceConnected(0, pad_mac, GamepadTransport::BluetoothBle, 1000));
+    TEST_ASSERT_TRUE(engine.onDeviceReady(0, pad_mac, GamepadTransport::BluetoothBle, 1020));
+
+    // 1. Connecting with a held stick (axis_y = -400) MUST NOT arm or output non-zero stick (anti-lurch!)
+    RawBluepadControllerSample sample{};
+    sample.transport = GamepadTransport::BluetoothBle;
+    sample.axis_y = -400;
+    sample.battery = encodeBlePctToBluepadBattery(83);
+    engine.onControllerData(sample, 1030);
+
+    GamepadState st = engine.getLatestState(1250);
+    TEST_ASSERT_TRUE(st.connected);
+    TEST_ASSERT_FALSE(st.armed);
+    TEST_ASSERT_EQUAL_INT16(0, st.ly);
+    TEST_ASSERT_EQUAL_UINT8(83, st.battery_pct);
+
+    // 2. Release stick to neutral at t=1300 -> stays disarmed at t=1499 (199ms), arms at t=1500 (200ms)!
+    sample.axis_y = 0;
+    engine.onControllerData(sample, 1300);
+    st = engine.getLatestState(1499);
+    TEST_ASSERT_FALSE(st.armed);
+    st = engine.getLatestState(1500);  // Verified even without a second BLE packet during idle neutral hold!
+    TEST_ASSERT_TRUE(st.armed);
+
+    // 3. Drive stick + atomic rising-edge clicked_buttons across rapid reports
+    sample.axis_y = -512;  // Inverted via axis_inv_mask bit1 -> +32767!
+    sample.throttle = 900;
+    sample.buttons = BluepadBits::kButtonA;
+    engine.onControllerData(sample, 1510);
+
+    sample.buttons = BluepadBits::kButtonA | BluepadBits::kButtonY;
+    engine.onControllerData(sample, 1518);
+
+    // Non-consuming status peek keeps clicked_buttons intact for CPU1 CRSF/CAN reader
+    const GamepadState peek = engine.getLatestState(1520, /*consume_clicks=*/false);
+    TEST_ASSERT_TRUE(peek.armed);
+    TEST_ASSERT_EQUAL_INT16(32767, peek.ly);
+    TEST_ASSERT_EQUAL_UINT16(900, peek.rt);
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::A | R2Btn::Y, peek.clicked_buttons);
+
+    // Consuming read returns both rising edges and clears latch atomically
+    st = engine.getLatestState(1521, /*consume_clicks=*/true);
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::A | R2Btn::Y, st.clicked_buttons);
+    st = engine.getLatestState(1522, /*consume_clicks=*/true);
+    TEST_ASSERT_EQUAL_UINT16(0, st.clicked_buttons);  // Held buttons do not re-trigger click!
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::A | R2Btn::Y, st.buttons);
+    TEST_ASSERT_EQUAL_UINT32(1518u, st.last_packet_ms);  // Polling NEVER advances last_packet_ms!
+
+    // 4. < 250 ms (240 ms) Hop-1 packet-freshness failsafe on non-neutral BLE stream:
+    //    At t = 1518 + 240 = 1758 ms -> still fresh; at t = 1759 ms (241 ms < 250 ms) -> disarmed + neutral!
+    st = engine.getLatestState(1758);
+    TEST_ASSERT_TRUE(st.armed);
+    TEST_ASSERT_EQUAL_INT16(32767, st.ly);
+
+    st = engine.getLatestState(1759);
+    TEST_ASSERT_FALSE(st.armed);
+    TEST_ASSERT_EQUAL_INT16(0, st.lx);
+    TEST_ASSERT_EQUAL_INT16(0, st.ly);
+    TEST_ASSERT_EQUAL_UINT16(0, st.rt);
+    TEST_ASSERT_EQUAL_UINT16(0, st.buttons);
+
+    // 5. Continuous BR/EDR (PS5 DualSense) stream trips < 250 ms failsafe even when sticks are centered!
+    engine.onDeviceDisconnected(0, 2000);
+    TEST_ASSERT_TRUE(engine.onDeviceConnected(0, pad_mac, GamepadTransport::BluetoothClassic, 2100));
+    TEST_ASSERT_TRUE(engine.onDeviceReady(0, pad_mac, GamepadTransport::BluetoothClassic, 2120));
+
+    RawBluepadControllerSample ds5{};
+    ds5.transport = GamepadTransport::BluetoothClassic;
+    ds5.sony_ds_scale = true;
+    ds5.battery = 201;  // (8 * 25) + 1 = 80%
+    engine.onControllerData(ds5, 2130);
+    engine.onControllerData(ds5, 2250);
+    engine.onControllerData(ds5, 2340);  // > 200ms neutral -> armed!
+    st = engine.getLatestState(2340);
+    TEST_ASSERT_TRUE(st.armed);
+    TEST_ASSERT_EQUAL_UINT8(80, st.battery_pct);
+
+    // Stall BR/EDR reports beyond 240 ms while centered -> disarms at 2340 + 241 = 2581 ms (< 250 ms)!
+    TEST_ASSERT_TRUE(engine.getLatestState(2580).armed);
+    st = engine.getLatestState(2581);
+    TEST_ASSERT_FALSE(st.armed);
+
+    // 6. Tier 2 MAX3421E USB Host override hook seamlessly overrides Bluetooth without rebooting
+    GamepadState usb{};
+    usb.connected = true;
+    usb.armed = true;
+    usb.lx = -16000;
+    usb.buttons = static_cast<uint16_t>(R2Btn::X);
+    usb.battery_pct = 100;
+    usb.last_packet_ms = 2600;
+    engine.setUsbGamepadOverride(true, &usb, 2600);
+
+    st = engine.getLatestState(2610, /*consume_clicks=*/true);
+    TEST_ASSERT_EQUAL(GamepadTransport::UsbHost, st.transport);
+    TEST_ASSERT_TRUE(st.armed);
+    TEST_ASSERT_EQUAL_INT16(-16000, st.lx);
+    TEST_ASSERT_EQUAL_UINT16(R2Btn::X, st.clicked_buttons);
+
+    engine.setUsbGamepadOverride(false, nullptr, 2620);
+    st = engine.getLatestState(2620);
+    TEST_ASSERT_EQUAL(GamepadTransport::BluetoothClassic, st.transport);
 }
 
 }  // namespace
@@ -469,5 +872,9 @@ int main(int /*argc*/, char** /*argv*/) {
     RUN_TEST(test_adc_pwr_scaling_and_soc);
     RUN_TEST(test_webserial_protocol_codec_and_commands);
     RUN_TEST(test_led_patterns_and_crsf_frames);
+    RUN_TEST(test_gamepad_deadzone_inversion_triggers_and_buttons);
+    RUN_TEST(test_gamepad_battery_normalization);
+    RUN_TEST(test_convention_lock_allowlist_and_pair_window);
+    RUN_TEST(test_hop1_freshness_watchdog_anti_lurch_and_clicks);
     return UNITY_END();
 }

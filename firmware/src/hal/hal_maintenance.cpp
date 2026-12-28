@@ -17,6 +17,7 @@
 #include "freertos/event_groups.h"
 #include "hal/hal_adc.h"
 #include "hal/hal_elrs_uart.h"
+#include "hal/hal_gamepad_lite.h"
 #include "hal/hal_gpio.h"
 #include "hal/hal_nvs.h"
 #include "hal/hal_ota_boot.h"
@@ -82,6 +83,7 @@ void refreshLiveStatusSnapshot(SystemHealthState* st) {
     const uint32_t now = millis32();
     st->uptime_ms = now;
     st->maintenance_idle_remaining_ms = getMaintenanceIdleRemainingMs(now);
+    st->gamepad = getLatestGamepadState(now, /*consume_clicks=*/false);
 }
 
 esp_err_t handleRootGet(httpd_req_t* req) {
@@ -89,7 +91,7 @@ esp_err_t handleRootGet(httpd_req_t* req) {
     setCorsHeaders(req);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     const char* role = roleSentinelName(activeCompiledRole());
-    char html[640];
+    char html[704];
     std::snprintf(
         html, sizeof(html),
         "<!doctype html><html><head><meta charset='utf-8'>"
@@ -98,8 +100,8 @@ esp_err_t handleRootGet(httpd_req_t* req) {
         "<body style='font-family:sans-serif;max-width:600px;margin:2rem auto;padding:0 1rem'>"
         "<h1>%s — Maintenance Mode</h1>"
         "<p>Endpoints ready: <code>/api/info</code>, <code>/api/config</code>, "
-        "<code>/api/status</code>, <code>/api/elrs/wifi</code>, <code>/api/reboot</code>, "
-        "<code>/update</code>.</p>"
+        "<code>/api/status</code>, <code>/api/rumble/test</code>, <code>/api/elrs/wifi</code>, "
+        "<code>/api/reboot</code>, <code>/update</code>.</p>"
         "</body></html>",
         role, role);
     return httpd_resp_send(req, html, HTTPD_RESP_USE_STRLEN);
@@ -179,6 +181,65 @@ esp_err_t handleApiStatusGet(httpd_req_t* req) {
     char json[kProtocolJsonBufSize] = {};
     serializeStatusJson(snapshot, json, sizeof(json));
     return sendJsonResponse(req, "200 OK", json);
+}
+
+esp_err_t handleApiRumbleTestPost(httpd_req_t* req) {
+    touchHttpActivity();
+    if (activeCompiledRole() != BoardRole::Lite) {
+        return sendJsonResponse(req, "400 Bad Request",
+                                "{\"ok\":false,\"error\":\"unsupported_role\","
+                                "\"detail\":\"TEST_RUMBLE is only supported on R2MOTE_LITE\"}");
+    }
+    if (s_live_status != nullptr && s_live_status->armed) {
+        return sendJsonResponse(req, "409 Conflict",
+                                "{\"ok\":false,\"error\":\"cannot_rumble_while_armed\","
+                                "\"detail\":\"TEST_RUMBLE is blocked while armed\"}");
+    }
+    if (req->content_len >= kWebSerialMaxLineLen) {
+        return sendJsonResponse(req, "400 Bad Request",
+                                "{\"ok\":false,\"error\":\"invalid_body_length\"}");
+    }
+
+    char body[kWebSerialMaxLineLen] = {};
+    size_t offset = 0;
+    while (offset < req->content_len) {
+        const int r = httpd_req_recv(req, body + offset, req->content_len - offset);
+        if (r <= 0) {
+            if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+                continue;
+            }
+            return sendJsonResponse(req, "400 Bad Request",
+                                    "{\"ok\":false,\"error\":\"recv_failed\"}");
+        }
+        offset += static_cast<size_t>(r);
+    }
+    body[offset] = '\0';
+
+    uint8_t weak = 180u;
+    uint8_t strong = 180u;
+    uint16_t duration_ms = 200u;
+    const ConfigValidationResult vr = parseTestRumbleJson(body, &weak, &strong, &duration_ms);
+    if (!vr.ok) {
+        char err_json[256] = {};
+        std::snprintf(err_json, sizeof(err_json),
+                      "{\"ok\":false,\"error\":\"invalid_value\",\"field\":\"%s\",\"detail\":\"%s\"}",
+                      vr.failed_field ? vr.failed_field : "json",
+                      vr.detail ? vr.detail : "validation failed");
+        return sendJsonResponse(req, "400 Bad Request", err_json);
+    }
+
+    const bool triggered = triggerGamepadRumble(weak, strong, duration_ms);
+    const GamepadState gp = getLatestGamepadState(millis32(), /*consume_clicks=*/false);
+    char resp[256] = {};
+    std::snprintf(resp, sizeof(resp),
+                  "{\"ok\":true,\"weak\":%u,\"strong\":%u,\"duration_ms\":%u,"
+                  "\"triggered\":%s,\"gamepad_connected\":%s,\"mode\":\"maintenance\"}",
+                  static_cast<unsigned>(weak),
+                  static_cast<unsigned>(strong),
+                  static_cast<unsigned>(duration_ms),
+                  triggered ? "true" : "false",
+                  gp.connected ? "true" : "false");
+    return sendJsonResponse(req, "200 OK", resp);
 }
 
 esp_err_t handleApiElrsWifiPost(httpd_req_t* req) {
@@ -497,15 +558,16 @@ bool startHttpServer() {
     }
 
     const httpd_uri_t routes[] = {
-        {"/",              HTTP_GET,     &handleRootGet,       nullptr},
-        {"/api/info",      HTTP_GET,     &handleApiInfoGet,    nullptr},
-        {"/api/config",    HTTP_GET,     &handleApiConfigGet,  nullptr},
-        {"/api/config",    HTTP_POST,    &handleApiConfigPost, nullptr},
-        {"/api/status",    HTTP_GET,     &handleApiStatusGet,  nullptr},
-        {"/api/elrs/wifi", HTTP_POST,    &handleApiElrsWifiPost, nullptr},
-        {"/api/reboot",    HTTP_POST,    &handleApiRebootPost, nullptr},
-        {"/update",        HTTP_POST,    &handleOtaUpdatePost, nullptr},
-        {"/*",             HTTP_OPTIONS, &handleCorsOptions,   nullptr},
+        {"/",                HTTP_GET,     &handleRootGet,          nullptr},
+        {"/api/info",        HTTP_GET,     &handleApiInfoGet,       nullptr},
+        {"/api/config",      HTTP_GET,     &handleApiConfigGet,     nullptr},
+        {"/api/config",      HTTP_POST,    &handleApiConfigPost,    nullptr},
+        {"/api/status",      HTTP_GET,     &handleApiStatusGet,     nullptr},
+        {"/api/rumble/test", HTTP_POST,    &handleApiRumbleTestPost, nullptr},
+        {"/api/elrs/wifi",   HTTP_POST,    &handleApiElrsWifiPost,  nullptr},
+        {"/api/reboot",      HTTP_POST,    &handleApiRebootPost,    nullptr},
+        {"/update",          HTTP_POST,    &handleOtaUpdatePost,    nullptr},
+        {"/*",               HTTP_OPTIONS, &handleCorsOptions,      nullptr},
     };
 
     for (const auto& r : routes) {

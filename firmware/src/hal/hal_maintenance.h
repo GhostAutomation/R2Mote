@@ -14,7 +14,8 @@ constexpr uint32_t kMaintenanceIdleTimeoutMs = 300000u;  // 5 minutes (300,000 m
 //   2. Locks R2Mote RX outputs in safe Failsafe
 //   3. Starts WPA2 SoftAP (10.0.0.1, R2Mote-Lite-XXXX / R2Mote-RX-XXXX) or STA with SoftAP fallback
 //   4. Starts mDNS (r2mote-lite.local / r2mote-rx.local)
-//   5. Starts esp_http_server (/api/info, /api/config, /api/status, /api/elrs/wifi, /api/reboot, /update)
+//   5. Starts esp_http_server (/api/info, /api/config, /api/status, /api/rumble/test,
+//      /api/elrs/wifi, /api/reboot, /update)
 bool startMaintenanceModeServices(const R2MoteConfig& cfg, SystemHealthState* status_ptr);
 
 // Returns remaining milliseconds before the 5-minute HTTP inactivity auto-reboot fires.

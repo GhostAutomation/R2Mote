@@ -1,24 +1,34 @@
+set(r2mote_srcs
+    "core/r2mote_nvs_schema.cpp"
+    "core/r2mote_sentinel.cpp"
+    "core/r2mote_button.cpp"
+    "core/r2mote_led.cpp"
+    "core/r2mote_adc_math.cpp"
+    "core/r2mote_protocol.cpp"
+    "core/r2mote_crsf_frames.cpp"
+    "core/r2mote_gamepad.cpp"
+    "hal/hal_nvs.cpp"
+    "hal/hal_storage.cpp"
+    "hal/hal_adc.cpp"
+    "hal/hal_gpio.cpp"
+    "hal/hal_ota_boot.cpp"
+    "hal/hal_elrs_uart.cpp"
+    "hal/hal_webserial.cpp"
+    "hal/hal_maintenance.cpp"
+    "hal/hal_gamepad_lite.cpp"
+    "main.cpp"
+)
+
 idf_component_register(
     SRCS
-        "core/r2mote_nvs_schema.cpp"
-        "core/r2mote_sentinel.cpp"
-        "core/r2mote_button.cpp"
-        "core/r2mote_led.cpp"
-        "core/r2mote_adc_math.cpp"
-        "core/r2mote_protocol.cpp"
-        "core/r2mote_crsf_frames.cpp"
-        "hal/hal_nvs.cpp"
-        "hal/hal_storage.cpp"
-        "hal/hal_adc.cpp"
-        "hal/hal_gpio.cpp"
-        "hal/hal_ota_boot.cpp"
-        "hal/hal_elrs_uart.cpp"
-        "hal/hal_webserial.cpp"
-        "hal/hal_maintenance.cpp"
-        "main.cpp"
+        ${r2mote_srcs}
     INCLUDE_DIRS
         "."
         "../include"
 )
+
+if(R2MOTE_TARGET_VARIANT STREQUAL "lite_4mb" OR R2MOTE_TARGET_VARIANT STREQUAL "lite_8mb")
+    idf_component_optional_requires(PRIVATE bluepad32 btstack bt)
+endif()
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u g_r2mote_image_sentinel")

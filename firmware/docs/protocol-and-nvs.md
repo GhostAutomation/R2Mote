@@ -1,6 +1,6 @@
 # R2Mote Firmware Contract: Partition Layout, `r2mote` NVS Schema, Binary Sentinel, WebSerial, & Maintenance HTTP API
 
-Authoritative contract between `firmware/` (**Issue #13**) and **R2Mote Web Flasher** (`web-flasher/`, **Issue #17**), grounded in [ADR 0003](../../docs/adr/0003-static-web-flasher-nvs-split-and-button-ota-workflow.md) and [ADR 0007](../../docs/adr/0007-stage1-carrier-board-pinout-power-bom-and-pcb-layout.md).
+Authoritative contract between `firmware/` (**Issues #13 & #14**) and **R2Mote Web Flasher** (`web-flasher/`, **Issue #17**), grounded in [ADR 0002](../../docs/adr/0002-r2mote-lite-esp32-optional-max3421e-and-dual-1s-power.md), [ADR 0003](../../docs/adr/0003-static-web-flasher-nvs-split-and-button-ota-workflow.md), and [ADR 0007](../../docs/adr/0007-stage1-carrier-board-pinout-power-bom-and-pcb-layout.md).
 
 ---
 
@@ -24,7 +24,7 @@ Both `4 MB` (**Stage 1 DevKit primary**) and `8 MB` (**Stage 2 SMD PCBA**) dual-
 ## 2. Canonical `"r2mote"` NVS Schema (`0x9000`, `20,480` Bytes)
 
 - **Partition Format**: Standard ESP-IDF NVS v2 (`5 × 4,096 B` pages = `20,480` bytes; pages `0..3` active/writeable, page `4` spare swap page `0xFF` for wear-leveling/atomic updates).
-- **Namespace Entry**: `"r2mote"` (type `0x01` `U8` namespace index `1`).
+- **Namespace Entry**: `"r2mote"` (type `0x01` `U8` namespace index `1`). Bluepad32 (`"bp32"`) and BTstack (`"btstack"`) store internal keys in separate namespaces with zero collision.
 - **Key Length Guarantee**: Every key is `<= 13` ASCII characters (strictly within ESP-IDF's `15`-character `NVS_KEY_NAME_MAX_SIZE - 1` limit).
 - **Idle RAM Guarantee**: Disabled optional peripherals (`disp_type = 0`, `serial_mode = 0`, `pwm_en_mask = 0`) instantiate zero driver objects and consume **`0 B` of runtime RAM**.
 
@@ -38,7 +38,7 @@ Both `4 MB` (**Stage 1 DevKit primary**) and `8 MB` (**Stage 2 SMD PCBA**) dual-
 | `osd_cycle_s` | `u8` | `0x01` | `0..255` | **`30`** | **`0`** | Lite: auto-return to Page 0 (s); RX: auto-cycle period (`0`=fixed) |
 | `telem_ratio` | `u8` | `0x01` | `4` (`1:4`) or `8` (`1:8`) | `8` | `8` | Stock ELRS v4 telemetry ratio (`RXOTAConnector` FIFO safety) |
 | `tx_pwr_mw` | `u16` | `0x02` | `10`, `25`, `50`, `100` | `100` | `100` | Stock ELRS v4 max TX power (`mW`, Dynamic Power) |
-| `deadzone_pct` | `u8` | `0x01` | `0..30` | `5` | `5` | Stick center deadzone percentage |
+| `deadzone_pct` | `u8` | `0x01` | `0..30` | `5` | `5` | Smooth rescaled stick center deadzone percentage |
 | `axis_inv_mask` | `u8` | `0x01` | `0..15` (`bit0`=LX, `bit1`=LY, `bit2`=RX, `bit3`=RY) | `0` | `0` | Gamepad stick inversion bitmask |
 | `lock_enabled` | `u8` | `0x01` | `0..1` | `1` | `1` | **Convention Lock** (`uni_bt_allowlist`) enable |
 | `paired_mac` | `blob` (`6 B`) | `0x42` | `6` raw bytes (`"AA:BB:CC:DD:EE:FF"` in JSON) | `00:00:00:00:00:00` | `00:00:00:00:00:00` | Allowlisted Bluetooth controller `bd_addr_t` |
@@ -90,8 +90,26 @@ Streaming `POST /update` validates bytes `0x000..0x15F` (`352` bytes) on the fly
 - **Supported Commands (`"cmd"`, optional integer `"id"` echoed in response, `< 100 ms` latency)**:
   - `{"cmd":"GET_INFO","id":1}` -> role, flash MB, `fw_version`, active/next OTA partition, MAC, mDNS hostname, sentinel magic, operating mode, uptime.
   - `{"cmd":"GET_CONFIG","id":2}` -> `{"ok":true,"cmd":"GET_CONFIG","id":2,"config":{...all 26 keys...}}`.
-  - `{"cmd":"SET_CONFIG","id":3,"config":{...partial or full patch...}}` -> validates all fields and commits to NVS (`0x9000`).
-  - `{"cmd":"GET_STATUS","id":4}` -> live `adc_pwr_mv` (`vbat_mv` + `vbat_pct` on Lite, `rx_vin_mv` on RX), button states, heap free/min, LittleFS usage, OTA rollback status, link/failsafe flags.
+  - `{"cmd":"SET_CONFIG","id":3,"config":{...partial or full patch...}}` -> validates all fields, commits to NVS (`0x9000`), and applies `deadzone_pct`, `axis_inv_mask`, `lock_enabled`, and `paired_mac` live on **R2Mote Lite** without rebooting.
+  - `{"cmd":"GET_STATUS","id":4}` -> live `adc_pwr_mv` (`vbat_mv` + `vbat_pct` on Lite, `rx_vin_mv` on RX), button states, heap free/min, LittleFS usage, OTA rollback status, link/failsafe/pairing flags, plus live `"gamepad"` telemetry object:
+    ```json
+    "gamepad": {
+      "connected": true,
+      "armed": true,
+      "transport": "ble",
+      "lx": 0,
+      "ly": 0,
+      "rx": 0,
+      "ry": 0,
+      "lt": 0,
+      "rt": 0,
+      "buttons": 0,
+      "battery_pct": 85,
+      "age_ms": 8
+    }
+    ```
+    where `transport` is `"none"`, `"ble"`, `"bt_classic"`, or `"usb"`, sticks are normalized to `-32767..+32767`, triggers to `0..1023`, `buttons` to the 16-bit `R2Btn` bitmask, and `battery_pct` to `0..100` (`255` = unknown before first battery report).
+  - `{"cmd":"TEST_RUMBLE","weak":180,"strong":180,"duration_ms":200}` -> *(disarmed **R2Mote Lite** only; defaults: `weak=180`, `strong=180`, `duration_ms=200`, valid `duration_ms` `1..2000`)* posts a one-shot haptic vibration test onto `CPU0`'s Bluepad32 run loop so **R2Mote Web Flasher** (`#17`) can test controller rumble live over USB.
   - `{"cmd":"ENTER_MAINTENANCE","id":5}` -> *(disarmed only)* writes `RTC_NOINIT_ATTR` Maintenance Mode token and triggers `< 300 ms` `esp_restart()`.
   - `{"cmd":"ENTER_ELRS_PASSTHROUGH","id":6}` -> *(disarmed only)* locks RX outputs in Failsafe, switches `UART0` to `420,000` baud, sends CRSF `'b','l'` bootloader command on `UART1`, and bridges `UART0 <-> UART1`.
   - `{"cmd":"TRIGGER_ELRS_WIFI","id":7}` -> *(disarmed only)* sends CRSF `0x2D` `PARAMETER_WRITE` to `0xEE` to start ELRS `Internal RX_AS_TX` Wi-Fi update portal.
@@ -102,13 +120,14 @@ Streaming `POST /update` validates bytes `0x000..0x15F` (`352` bytes) on the fly
 ## 5. Maintenance Mode Wi-Fi & HTTP API
 
 - **Entry**: Hold `BIND / WIFI` (`GPIO35`) for `5,000 ms` while disarmed, or send WebSerial `ENTER_MAINTENANCE`.
-- **DRAM Isolation**: Warm-reboots via `RTC_NOINIT_ATTR` token (`ESP_RST_SW`), clears the token immediately in RTC RAM, skips all Bluetooth initialization, releases static `BTDM` controller DRAM on Lite, and locks **R2Mote RX** outputs in Failsafe (`CAN_TX` recessive HIGH, `PWM1..4` LOW).
+- **DRAM Isolation**: Warm-reboots via `RTC_NOINIT_ATTR` token (`ESP_RST_SW`), clears the token immediately in RTC RAM, skips all Bluetooth/Bluepad32 initialization, releases static `BTDM` controller DRAM on Lite, and locks **R2Mote RX** outputs in Failsafe (`CAN_TX` recessive HIGH, `PWM1..4` LOW).
 - **Network**: WPA2 SoftAP `R2Mote-Lite-XXXX` / `R2Mote-RX-XXXX` at **`http://10.0.0.1`** (default password `"r2builders"`) or configured STA with `8 s` automatic SoftAP fallback, plus mDNS **`http://r2mote-lite.local`** / **`http://r2mote-rx.local`**.
 - **HTTP Endpoints** (all include CORS + `Access-Control-Allow-Private-Network: true`):
   - `GET /api/info` — Same JSON payload as `GET_INFO`
   - `GET /api/config` — Same JSON payload as `GET_CONFIG`
   - `POST /api/config` — Accepts JSON patch (`{...}` or `{"config":{...}}`), validates, commits to NVS in `< 100 ms`
-  - `GET /api/status` — Same JSON payload as `GET_STATUS` (including `maintenance_idle_remaining_ms`)
+  - `GET /api/status` — Same JSON payload as `GET_STATUS` (including `maintenance_idle_remaining_ms` and `"gamepad"`)
+  - `POST /api/rumble/test` — Accepts optional JSON `{"weak":180,"strong":180,"duration_ms":200}` (or empty body) on **R2Mote Lite** and reports `{"ok":true,"weak":...,"strong":...,"duration_ms":...,"triggered":false,"gamepad_connected":false,"mode":"maintenance"}` (live wireless rumble testing runs over WebSerial in Normal Mode where `BTDM` is active)
   - `POST /api/elrs/wifi` — Triggers CRSF `0x2D` `PARAMETER_WRITE` ELRS TX Wi-Fi mode
   - `POST /api/reboot` — Clean exit back to Normal Mode
   - `POST /update` — Raw binary streaming OTA upload (`application/octet-stream`), verifying `0xBEEFCAFE` + board role at `0x120` before writing to the inactive OTA slot

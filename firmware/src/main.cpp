@@ -5,6 +5,7 @@
 
 #include "hal/hal_adc.h"
 #include "hal/hal_elrs_uart.h"
+#include "hal/hal_gamepad_lite.h"
 #include "hal/hal_gpio.h"
 #include "hal/hal_maintenance.h"
 #include "hal/hal_nvs.h"
@@ -21,6 +22,10 @@
 namespace {
 
 constexpr const char* kTag = "r2mote_main";
+
+// Static system health state so tasks pinned to CPU1 safely reference it without stack lifetime hazards
+r2mote::SystemHealthState s_health{};
+TaskHandle_t s_supervisor_task = nullptr;
 
 void runMaintenanceLoop(r2mote::SystemHealthState* health) {
     using namespace r2mote;
@@ -100,6 +105,21 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
             }
         }
 
+        // Sample non-consuming Hop-1 gamepad state & Convention Lock pairing window on R2Mote Lite
+        health->gamepad = hal::getLatestGamepadState(now, /*consume_clicks=*/false);
+        health->pairing_active = hal::isGamepadPairingActive();
+
+#ifdef R2MOTE_ROLE_LITE
+        // System driving arming requires BOTH fresh anti-lurch-verified Hop-1 gamepad link AND
+        // active Hop-2 RF link without failsafe (so bench WebSerial / PAIR / BIND stay operable
+        // when a controller is connected with the droid powered off, while locking all buttons
+        // whenever actively driving!).
+        health->armed = health->gamepad.armed && health->rf_linked && !health->failsafe_active;
+#endif
+
+        // Forward PAIR button (GPIO36, 3s hold -> 30s pairing window; ignored when armed!) to CPU0
+        hal::pollGamepadSupervisor(now, health->btn_pair_pressed, health->armed);
+
         // Select status LED pattern from live runtime state
         if (health->pairing_active) {
             led.setPattern(LedPattern::PairingDoubleBlink, now);
@@ -130,6 +150,12 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
     }
 }
 
+void supervisorCpu1Task(void* arg) {
+    auto* health = static_cast<r2mote::SystemHealthState*>(arg);
+    runNormalSupervisorLoop(health);
+    vTaskDelete(nullptr);
+}
+
 }  // namespace
 
 extern "C" void app_main(void) {
@@ -145,22 +171,22 @@ extern "C" void app_main(void) {
     const bool enter_maintenance = hal::consumeMaintenanceBootToken(&maint_reason);
 
     // 3. Core self-tests: NVS ("r2mote" @ 0x9000), LittleFS ("/lfs"), and calibrated ADC_PWR (GPIO34)
-    SystemHealthState health{};
-    health.role = activeCompiledRole();
-    health.mode = enter_maintenance ? OperatingMode::Maintenance : OperatingMode::Normal;
-    health.failsafe_active = true;
-    health.armed = false;
+    s_health = SystemHealthState{};
+    s_health.role = activeCompiledRole();
+    s_health.mode = enter_maintenance ? OperatingMode::Maintenance : OperatingMode::Normal;
+    s_health.failsafe_active = true;
+    s_health.armed = false;
 
     R2MoteConfig cfg{};
-    health.nvs_ready = hal::initAndLoadNvsConfig(&cfg);
-    health.littlefs_ready = hal::initLittleFs(&health.littlefs_total_bytes,
-                                              &health.littlefs_used_bytes);
-    health.adc_ready = hal::initAdcPwr();
+    s_health.nvs_ready = hal::initAndLoadNvsConfig(&cfg);
+    s_health.littlefs_ready = hal::initLittleFs(&s_health.littlefs_total_bytes,
+                                                &s_health.littlefs_used_bytes);
+    s_health.adc_ready = hal::initAdcPwr();
 
     hal::AdcRailTelemetry initial_adc{};
-    if (health.adc_ready && hal::sampleAdcPwr(&initial_adc)) {
-        health.power_rail_mv = initial_adc.rail_mv;
-        health.lite_battery_pct = initial_adc.lite_battery_pct;
+    if (s_health.adc_ready && hal::sampleAdcPwr(&initial_adc)) {
+        s_health.power_rail_mv = initial_adc.rail_mv;
+        s_health.lite_battery_pct = initial_adc.lite_battery_pct;
     }
 
     // 4. Non-blocking UART0 WebSerial + role UART1 CRSF link check
@@ -170,30 +196,42 @@ extern "C" void app_main(void) {
     // Disabled optional peripherals (disp_type == 0, serial_mode == 0, pwm_en_mask == 0)
     // intentionally instantiate nothing here, consuming 0 B of idle heap/RAM.
     const bool all_self_tests_ok =
-        gpio_ok && health.nvs_ready && health.littlefs_ready &&
-        health.adc_ready && uart0_ok && uart1_ok;
-    health.self_test_passed = all_self_tests_ok;
+        gpio_ok && s_health.nvs_ready && s_health.littlefs_ready &&
+        s_health.adc_ready && uart0_ok && uart1_ok;
+    s_health.self_test_passed = all_self_tests_ok;
 
     // 5. Confirm Dual-OTA pending-verify boot slot ONLY after all self-tests pass
     hal::verifyAndConfirmOtaBootSlot(all_self_tests_ok,
-                                     &health.ota_pending_verify,
-                                     &health.ota_marked_valid);
+                                     &s_health.ota_pending_verify,
+                                     &s_health.ota_marked_valid);
 
     ESP_LOGI(kTag,
              "Booted %s (%u MB Flash, v%s) in %s mode | rail=%u mV | free_heap=%u B",
-             roleSentinelName(health.role),
+             roleSentinelName(s_health.role),
              static_cast<unsigned>(g_r2mote_image_sentinel.flash_mb),
              g_r2mote_image_sentinel.fw_version,
              enter_maintenance ? "MAINTENANCE" : "NORMAL",
-             static_cast<unsigned>(health.power_rail_mv),
+             static_cast<unsigned>(s_health.power_rail_mv),
              static_cast<unsigned>(esp_get_free_heap_size()));
 
     if (enter_maintenance) {
-        // Dedicated Wi-Fi-only Maintenance Mode path (skips ALL BTDM/Bluepad32 initialization!)
-        hal::startMaintenanceModeServices(cfg, &health);
-        runMaintenanceLoop(&health);
+        // Dedicated Wi-Fi-only Maintenance Mode path:
+        // NEVER initializes Bluepad32/BTstack so static BTDM DRAM is freed cleanly!
+        hal::startMaintenanceModeServices(cfg, &s_health);
+        runMaintenanceLoop(&s_health);
     } else {
-        // Normal Driving Mode path (0 B Wi-Fi initialized; ready for #14/#15/#16 tasks)
-        runNormalSupervisorLoop(&health);
+        // Normal Driving Mode path (0 B Wi-Fi initialized):
+        //   - CPU0: Bluepad32 + BTstack Dual-Mode (BR/EDR + BLE) wireless gamepad stack (Lite only)
+        //   - CPU1: Supervisor, WebSerial, and (#15/#16) CRSF/CAN real-time tasks
+        (void)hal::startWirelessGamepadStackCpu0(cfg);
+        if (xTaskCreatePinnedToCore(&supervisorCpu1Task,
+                                    "r2m_sup_c1",
+                                    6144,
+                                    &s_health,
+                                    3,
+                                    &s_supervisor_task,
+                                    1 /* Pin supervisor to CPU1 / APP_CPU */) != pdPASS) {
+            runNormalSupervisorLoop(&s_health);
+        }
     }
 }
