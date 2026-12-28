@@ -3,7 +3,7 @@
 ## Ecosystem
 
 **R2Mote**:
-The open hardware and firmware radio-control ecosystem for convention droids, comprising **R2Mote Lite**, **R2Mote Pro**, **R2Mote RX**, and **R2Mote Web Flasher**.
+The open hardware and firmware radio-control ecosystem for convention droids, comprising **R2Mote Lite**, **R2Mote Pro**, **R2Mote RX**, **R2MoteDroid**, and **R2Mote Web Flasher**.
 _Avoid_: R2-Remote (legacy repository slug), ArtooMote (deprecated mobile prototype).
 
 **R2Mote Lite**:
@@ -16,11 +16,14 @@ Future full custom handheld transmitter with integrated physical controls and di
 **R2Mote RX**:
 Universal droid-side receiver board that decodes RF commands from **R2Mote Lite** or **R2Mote Pro** onto droid buses (CAN, **R2Mote Framed UART**, SBUS, IBUS, or optional PWM), enforces **End-to-End Failsafe**, and returns **Droid Telemetry** to the operator.
 
+**R2MoteDroid**:
+Portable C++ client library for Arduino and PlatformIO droid brains (AVR Mega, ESP32, ARM) that consumes **R2Mote RX** frames over **R2Mote Framed UART** or CAN, offering both classic polling (`XBOXRECV` / `PS3BT` / SHADOW style) and declarative button/chord callbacks alongside **Droid Telemetry** and explicit **Controller Rumble** notification helpers.
+
 **R2Mote App**:
 Private mobile companion application dedicated exclusively to configuring and inspecting C2B5 over short-range Bluetooth, kept separate from the shared **R2Mote** hardware ecosystem.
 
 **R2Mote Web Flasher**:
-Zero-backend browser portal allowing builders to install **R2Mote Lite** and **R2Mote RX** firmware over USB, provision attached radio sub-modules (via guided presets or custom binary upload), customize runtime settings, **Droid Telemetry** lookup tables, and multi-page **OSD Layout** screens, or test live inputs over USB and **Maintenance Mode** Wi-Fi.
+Zero-backend browser portal allowing builders to install **R2Mote Lite** and **R2Mote RX** firmware over USB, provision attached radio sub-modules (via guided presets or custom binary upload), customize runtime settings, per-category **Controller Rumble** toggles, **Droid Telemetry** lookup tables, and multi-page **OSD Layout** screens, or test live inputs over USB and **Maintenance Mode** Wi-Fi.
 
 ## Concepts
 
@@ -37,7 +40,7 @@ Clean bidirectional serial protocol between **R2Mote RX** and a droid brain that
 Two-hop safety cutoff across **R2Mote Lite** and **R2Mote RX** that halts droid motion within milliseconds if either the operator's controller link or the RF link drops, preventing frozen last-stick runaways and requiring neutral stick return before re-arming.
 
 **Controller Rumble**:
-Configurable haptic vibration signatures triggered on the operator's gamepad by **R2Mote Lite** (and optionally disabled at flash or runtime) to communicate **Droid Telemetry** alerts, link status, and acknowledged sound/FX triggers without looking away from the crowd.
+Individually configurable haptic vibration signatures on the operator's gamepad—covering **R2Mote Lite** system and safety alerts (every category, including vital alerts, independently toggleable in **R2Mote Web Flasher**) and explicit droid-initiated notifications via **R2MoteDroid**, while keeping sound and FX state changes strictly visual on the display.
 
 **Convention Lock**:
 Single-controller wireless allowlist mode on **R2Mote Lite** that rejects stray controller connections while driving in a crowded hall, opening pairing only on explicit physical button action while disarmed (with automatic wired override when a USB controller is plugged in).

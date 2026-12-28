@@ -1,6 +1,6 @@
 # ADR 0002: R2Mote Lite Classic ESP32 MCU, Optional Plug-In MAX3421E USB Host, Dual 1S Power, and Haptic Vocabulary
 
-- **Status**: Accepted
+- **Status**: Accepted (Amended 2026-12-28 by [ADR 0006](./0006-r2mote-droid-client-library-and-c2b5-can-integration.md))
 - **Date**: 2026-12-27
 - **Deciders**: Romain Prevot
 - **Context Ticket**: [Select R2Mote Lite MCU, controller connectivity modes, rumble alerts, and enclosure form factor](https://github.com/GhostAutomation/R2Mote/issues/6)
@@ -42,16 +42,16 @@ Three architectural trade-offs had to be resolved:
    - Package **R2Mote Lite** in a **pocket / belt-clip PETG enclosure** (with an optional mechanical rail/adapter for controller-clip mounting) featuring a **quick-release snap battery hatch**.
    - Route **both** a 2-pin **`JST-PH 2.0 mm` connector** (for removable flat `1S` LiPo pouches, `2,500–3,000 mAh`) **and** through-hole **`18650` cell holder pads** (`3,000–3,500 mAh`) in parallel on the shared `1S` (`3.7 V` / `4.20 V`) `VBAT` rail so builders populate whichever format matches their convention chargers—protected by an ideal P-MOSFET reverse-polarity circuit, onboard USB-C `1S` CC/CV charging, and an ADC battery divider.
 
-5. **Zero Onboard Buzzer & Configurable `Controller Rumble` Vocabulary**:
+5. **Zero Onboard Buzzer & Per-Category Configurable `Controller Rumble` Vocabulary** *(Amended 2026-12-28 per [ADR 0006](./0006-r2mote-droid-client-library-and-c2b5-can-integration.md))*:
    - Omit any piezo buzzer or local vibration motor from the **R2Mote Lite** PCB (visual status lives on the optional display when installed; screenless pilots rely on feel and gamepad haptics).
-   - Gate **Controller Rumble** behind **both a compile-time flag (`-DR2MOTE_ENABLE_RUMBLE=0/1`) and flash/runtime NVS configuration** (`Off`, `Alerts Only`, `Alerts + FX Ack`), throttled to `<= 10 Hz` on `CPU1`, with five distinct signatures:
-     1. **Link Ready** (Gamepad + ELRS bound): `1 × 150 ms` crisp `Weak` pulse.
-     2. **RF Link Loss (`Failsafe`)**: `3 × 120 ms` rapid `Weak` pulses (repeating every `5 s` until reconnected).
-     3. **Droid Battery / CAN Bus Alarm** (via CRSF `0x80` **Droid Telemetry**): `2 × 400 ms` heavy `Strong` rumbles (`3 × 400 ms` when critical).
-     4. **Operator Battery Pre-Warning (`< 25%` and `20%` gamepad or `R2Mote Lite` cell, ahead of ~15–20% controller motor cutoff)**: `Strong 200 ms -> Weak 200 ms` left-to-right sweep.
-     5. **Telemetry Sound / FX Acknowledgment (Optional via NVS / Web Flasher)**: `1 × 50 ms` crisp `Weak` micro-tick triggered when **Droid Telemetry** confirms sound or FX playback started on the droid.
+   - Gate **Controller Rumble** behind **both a compile-time flag (`-DR2MOTE_ENABLE_RUMBLE=0/1`) and per-category NVS toggles in `R2Mote Web Flasher`** (so every category—**including vital safety/system alerts**—can be individually enabled or disabled at flash or runtime alongside a master rumble switch), throttled to `<= 10 Hz` on `CPU1`:
+     1. **Link Ready** (Gamepad + ELRS bound, NVS-toggleable): `1 × 150 ms` crisp `Weak` pulse.
+     2. **RF Link Loss (`Failsafe`)** (NVS-toggleable): `3 × 120 ms` rapid `Weak` pulses (repeating every `5 s` until reconnected).
+     3. **Droid Battery / CAN Bus Alarm** (via CRSF `0x80` **Droid Telemetry**, NVS-toggleable): `2 × 400 ms` heavy `Strong` rumbles (`3 × 400 ms` when critical).
+     4. **Operator Battery Pre-Warning (`< 25%` and `20%` gamepad or `R2Mote Lite` cell, ahead of ~15–20% controller motor cutoff, NVS-toggleable)**: `Strong 200 ms -> Weak 200 ms` left-to-right sweep.
+     5. **Explicit Droid-Initiated Notifications (`rx.notify`, NVS-toggleable)**: **Zero automatic rumble** is ever triggered by sound (`0x5204`) or FX (`0x5205` `fxSeq`) telemetry changes (which are strictly visual on the **OSD Layout**, avoiding intrusive vibrations during frequent chat or random-sound playback). Instead, the droid brain explicitly triggers haptic notifications (`ShortTick` `1 × 50 ms`, `DoubleTap` `2 × 80 ms`, `Warning` `1 × 300 ms`, `Critical` `3 × 400 ms`) via `rumbleCmd`/`rumbleSeq` when desired (e.g., drive arm/disarm or speed-level changes).
 
 ## Consequences
 
-- **Positive**: Out-of-the-box wireless support for PS5, PS4, Xbox Series, and legacy/modern Xbox One controllers with zero extra USB Host cost on wireless builds; single unified ESP-IDF/Web Flasher ecosystem across **R2Mote Lite** and **R2Mote RX**; `+50 dB` pocket-range BLE margin; plug-in `USB-A` upgrade path for wired fallback and Xbox 360 dongles; tool-free field swapping of either `1S` LiPo pouches or `18650` cells; zero stray Bluetooth pairings in crowded halls.
+- **Positive**: Out-of-the-box wireless support for PS5, PS4, Xbox Series, and legacy/modern Xbox One controllers with zero extra USB Host cost on wireless builds; single unified ESP-IDF/Web Flasher ecosystem across **R2Mote Lite** and **R2Mote RX**; `+50 dB` pocket-range BLE margin; plug-in `USB-A` upgrade path for wired fallback and Xbox 360 dongles; tool-free field swapping of either `1S` LiPo pouches or `18650` cells; zero stray Bluetooth pairings in crowded halls; non-intrusive haptics with full per-alert customization in **R2Mote Web Flasher**.
 - **Negative / Trade-offs**: Builders wanting wired USB or Xbox 360 dongle support add a ~$3–$4 `HW-244` `MAX3421E` module and cut its factory `3.3 V VBUS` jumper trace; screenless operators whose controller battery drops below the ~15–20% firmware rumble-cutoff threshold will receive no further vibration warnings after the `25%`/`20%` pre-warnings (accepted by design in favor of a silent, minimal pocket unit).
