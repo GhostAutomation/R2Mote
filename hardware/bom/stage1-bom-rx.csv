@@ -1,0 +1,40 @@
+Designator,Quantity,Value,Footprint,LCSC_Part,Manufacturer_Part_or_Module,Stage1_Assembly,Notes
+U1,1,ESP32-WROOM-32_38Pin_4MB,ESP32_DevKitC_38_H,MODULE,"ESP32-DevKitC-32E (4MB WROOM-32, NO WROVER)",Populate,2x 1x19 2.54mm female sockets (25.40mm row spacing); 4MB WROOM-32 ONLY — NO WROVER
+J1,1,ELRS_2G4_RX,ELRS_Module_1x04_V,MODULE,RadioMaster XR1 / RP3 V2 / RP1 / RP2,Populate,Supports Diversity XR1/RP3 V2 or single-antenna RP1/RP2 ExpressLRS v4 RX
+J2,1,DISP_I2C_4P_DNP,PinHeader_1x04_P2.54mm,C124378,PinHeader_1x04_P2.54mm,DNP (Optional),Shared 4-pin I2C OLED header
+J3,1,DISP_SPI_8P_DNP,PinHeader_1x08_P2.54mm,C124382,PinHeader_1x08_P2.54mm,DNP (Optional),Shared 8-pin SPI IPS TFT header
+J4,1,VIN_7_30V,PinHeader_1x02_P2.54mm,C124375,PinHeader_1x02_P2.54mm / KF2510-2P,Populate,7-30V main droid battery input (12V / 24V 6S)
+D1,1,SMBJ30A,D_SMB,C2925479,SMBJ30A,Populate,600W unidirectional 30V TVS clamping inductive motor spikes
+Q1,1,DMP4025L,SOT-23,C5337197,DMP4025L-7 / SI2319,Populate,"40V P-MOSFET high-side reverse-polarity switch (Drain=VIN, Source=VIN_PROT)"
+D2,1,BZT52C12,D_SOD-123,C19077410,BZT52C12,Populate,12V gate-source Zener clamp protecting Q1 V_GS up to 30V+
+R1,1,47k,R_0805,C17713,0805W8F4702T5E,Populate,Gate bias pull-down resistor for Q1
+U2,1,Matek_BEC_6-30V_or_D24V22F5,Buck_30V_5V_3Pin,MODULE,Matek Micro BEC 6-30V / Pololu D24V22F5 (#2858),Populate,Verified 30-36V synchronous 5.0V buck module (20V-max MINI560 strictly banned!)
+J5,1,EXT_5V_BEC_DNP,PinHeader_1x02_P2.54mm,C124375,PinHeader_1x02_P2.54mm,DNP (Optional),Optional direct 5V BEC input
+D3,1,SS24_BUCK,D_SMA,C7420362,SS24,Populate,Triple-ORing Schottky #1 (+5V_BUCK -> +5V_SYS)
+D4,1,SS24_BEC,D_SMA,C7420362,SS24,Populate,Triple-ORing Schottky #2 (+5V_BEC -> +5V_SYS)
+D5,1,SS24_USB,D_SMA,C7420362,SS24,Populate,Triple-ORing Schottky #3 (DevKit EXT_5V -> +5V_SYS)
+U3,1,XC6220B331MR-G,SOT-23-5,C86534,XC6220B331MR-G,Populate,Mandatory low-dropout 3.3V 1A CMOS LDO (AMS1117-3.3 banned)
+"C1,C2",2,10uF,C_0805,C15850,CL21A106KAYNNNE,Populate,LDO input capacitor
+U4,1,LM66100DCKR,SC-70-6,C2869734,LM66100DCKR,Populate,Ideal diode isolating 3V3_CARRIER from DevKit 3V3 during live USB diagnostics
+"C3,C4,C5,C6",4,100nF,C_0805,C1711,CL21B104KBCNNNC,Populate,Ideal diode bypass capacitor
+R2,1,100k,R_0805,C17407,0805W8F1003T5E,Populate,11:1 droid battery sense upper resistor
+"R3,R4,R5,R9,R10,R11,R12,R13,R20,R22",10,10k,R_0805,C17414,0805W8F1002T5E,Populate,11:1 droid battery sense lower resistor
+D6,1,BZT52C3V3,D_SOD-123,C19077396,BZT52C3V3,Populate,3.3V overvoltage clamp protecting GPIO34 up to 36V+
+U5,1,SN65HVD230DR,SOIC-8,C12084,SN65HVD230DR,Populate,Onboard 3.3V ISO 11898-2 CAN transceiver
+"R6,R18,R19",3,4.7k,R_0805,C17673,0805W8F4701T5E,Populate,SN65HVD230DR RS slope/high-speed mode resistor to GND (0R-4.7k)
+D7,1,PESD1CAN,SOT-23,C38838,"PESD1CAN,215",Populate,24V automotive bidirectional CAN bus ESD protection TVS
+JP1,1,JP_TERM_120R,PinHeader_1x02_P2.54mm,C124375,PinHeader_1x02_P2.54mm,Populate,"120-ohm CAN bus termination jumper (close at bus end, open mid-bus)"
+R7,1,120R,R_0805,C17437,0805W8F1200T5E,Populate,120-ohm 1% CAN differential termination resistor
+J6,1,CAN_BUS_A,PinHeader_1x04_P2.54mm,C124378,PinHeader_1x04_P2.54mm / JST-XH-4P,Populate,CAN daisy-chain port A (1:CAN_H 2:CAN_L 3:GND 4:NC)
+J7,1,CAN_BUS_B,PinHeader_1x04_P2.54mm,C124378,PinHeader_1x04_P2.54mm / JST-XH-4P,Populate,CAN daisy-chain port B (1:CAN_H 2:CAN_L 3:GND 4:NC)
+J8,1,DROID_SERIAL_DNP,PinHeader_1x04_P2.54mm,C124378,PinHeader_1x04_P2.54mm,DNP (Optional),Universal 4-pin Droid Serial (R2Mote Framed UART / SBUS / IBUS / CRSF)
+"R8,R14,R15,R16,R17",5,220R,R_0805,C17557,0805W8F2200T5E,Populate,DROID_TX (GPIO32) series protection resistor
+D8,1,1N5819WS_RX,D_SOD-323,C7202959,1N5819WS / BAT54,Populate,"Reverse-blocking Schottky (Cathode=external RX pin, Anode=GPIO39) blocking 5V Mega TX"
+J9,1,PWM_CH1_DNP,PinHeader_1x03_V_P2.54mm,C124376,PinHeader_1x03_P2.54mm,DNP (Optional),PWM CH1 (GPIO25); center V_PWM bussed & strictly isolated from +5V_SYS
+J10,1,PWM_CH2_DNP,PinHeader_1x03_V_P2.54mm,C124376,PinHeader_1x03_P2.54mm,DNP (Optional),PWM CH2 (GPIO26); center V_PWM bussed & strictly isolated from +5V_SYS
+J11,1,PWM_CH3_DNP,PinHeader_1x03_V_P2.54mm,C124376,PinHeader_1x03_P2.54mm,DNP (Optional),PWM CH3 (GPIO13); center V_PWM bussed & strictly isolated from +5V_SYS
+J12,1,PWM_CH4_DNP,PinHeader_1x03_V_P2.54mm,C124376,PinHeader_1x03_P2.54mm,DNP (Optional),PWM CH4 (GPIO14); center V_PWM bussed & strictly isolated from +5V_SYS
+R21,1,2.2k,R_0805,C17520,0805W8F2201T5E,Populate,GPIO2 status LED resistor
+D9,1,LED_GREEN,LED_0805,C2297,KT-0805G,Populate,GPIO2 status LED
+SW1,1,BTN_BIND_WIFI,SW_Tact_6x6mm,C111374,TS-1102-4316,Populate,BIND / WIFI button (GPIO35)
+U1_SOCKETS,2,PinSocket_1x19_P2.54mm,PinSocket_1x19_P2.54mm,C49661,1x19P 2.54mm Female Header Socket Strip,Populate,Two 19-pin female header strips spaced at 25.40mm (1.00 in) for U1 ESP32-WROOM-32 DevKit
