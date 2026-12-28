@@ -4,6 +4,8 @@
 #include "freertos/task.h"
 
 #include "hal/hal_adc.h"
+#include "hal/hal_can_rx.h"
+#include "hal/hal_display.h"
 #include "hal/hal_elrs_uart.h"
 #include "hal/hal_gamepad_lite.h"
 #include "hal/hal_gpio.h"
@@ -16,6 +18,7 @@
 #include "r2mote_button.h"
 #include "r2mote_led.h"
 #include "r2mote_nvs.h"
+#include "r2mote_osd.h"
 #include "r2mote_sentinel.h"
 #include "r2mote_types.h"
 
@@ -41,6 +44,7 @@ void runMaintenanceLoop(r2mote::SystemHealthState* health) {
 
     while (true) {
         const uint32_t now = hal::millis32();
+        const R2MoteConfig active_cfg = hal::getActiveConfig();
         health->uptime_ms = now;
         health->btn_bind_wifi_pressed = hal::readBindWifiButtonPressed();
         health->btn_pair_pressed = hal::readPairButtonPressed();
@@ -59,13 +63,19 @@ void runMaintenanceLoop(r2mote::SystemHealthState* health) {
         }
 
         // Non-blocking UART1 parameter discovery & link telemetry in Maintenance Mode
-        hal::pollElrsManagementInMaintenance(now, hal::getActiveConfig());
+        // (Note: TWAI CAN stays strictly unstarted in Maintenance Mode with GPIO4 locked HIGH)
+        hal::pollElrsManagementInMaintenance(now, active_cfg);
         hal::syncElrsHealthSnapshot(now, health);
         health->armed = false;
         health->failsafe_active = true;
 
         hal::setStatusLedLevel(led.evaluate(now));
         hal::pollWebSerialUart0(*health);
+
+        OsdRenderInput osd_in{};
+        osd_in.health = *health;
+        osd_in.can_kbps = active_cfg.can_kbps;
+        hal::pollDisplayCpu1(now, active_cfg, osd_in);
 
         // Short press on BIND / WIFI exits Maintenance Mode back to normal driving mode
         const ButtonEvent ev = exit_btn.update(now, health->btn_bind_wifi_pressed, /*is_armed=*/false);
@@ -97,6 +107,7 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
 
     while (true) {
         const uint32_t now = hal::millis32();
+        const R2MoteConfig active_cfg = hal::getActiveConfig();
         health->uptime_ms = now;
         health->btn_bind_wifi_pressed = hal::readBindWifiButtonPressed();
         health->btn_pair_pressed = hal::readPairButtonPressed();
@@ -110,6 +121,7 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
                 health->power_rail_mv = adc.rail_mv;
                 health->lite_battery_pct = adc.lite_battery_pct;
                 hal::notifyElrsPowerRail(adc.rail_mv, adc.lite_battery_pct);
+                hal::notifyRxCanPowerRail(adc.rail_mv);
             }
         }
 
@@ -121,6 +133,12 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
 
         // Synchronize CPU1 333 Hz CRSF link stats, DroidTelemetryState, and RX decoded RC snapshot
         hal::syncElrsHealthSnapshot(now, health);
+
+        hal::RxCanRuntimeStatus rx_can_st{};
+#ifdef R2MOTE_ROLE_RX
+        // Synchronize Hop-2 <250 ms failsafe, 200 ms anti-lurch hold, & CAN-snooped telemetry on RX
+        hal::syncRxCanBridgeHealth(now, health, &rx_can_st);
+#endif
 
 #ifdef R2MOTE_ROLE_LITE
         // System driving arming requires BOTH fresh anti-lurch-verified Hop-1 gamepad link AND
@@ -134,6 +152,9 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
         hal::pollGamepadSupervisor(now, health->btn_pair_pressed, health->armed);
 
         // Select status LED pattern from live runtime state
+#ifdef R2MOTE_ROLE_RX
+        led.setPattern(rx_can_st.recommended_led, now);
+#else
         if (health->pairing_active) {
             led.setPattern(LedPattern::PairingDoubleBlink, now);
         } else if (health->armed && health->rf_linked && !health->failsafe_active) {
@@ -143,14 +164,25 @@ void runNormalSupervisorLoop(r2mote::SystemHealthState* health) {
         } else {
             led.setPattern(LedPattern::DisarmedSearching, now);
         }
+#endif
         hal::setStatusLedLevel(led.evaluate(now));
 
         // Service framed WebSerial on UART0 (< 100 ms SLA)
         hal::pollWebSerialUart0(*health);
 
+        // Render shared ~10 Hz diagnostic OSD & disp_sleep_s burn-in controller on CPU1 (0 B when None)
+        OsdRenderInput osd_in{};
+        osd_in.health = *health;
+        osd_in.can_kbps = active_cfg.can_kbps;
+        osd_in.rx_anti_lurch_hold = rx_can_st.anti_lurch_hold;
+        osd_in.rx_ever_linked = rx_can_st.ever_linked;
+        hal::pollDisplayCpu1(now, active_cfg, osd_in);
+
         // Physical BIND / WIFI tactile button (GPIO35, strictly suppressed when armed!)
+        const bool suppress_bind_btn =
+            health->armed || rx_can_st.anti_lurch_hold;
         const ButtonEvent ev =
-            bind_wifi_btn.update(now, health->btn_bind_wifi_pressed, health->armed);
+            bind_wifi_btn.update(now, health->btn_bind_wifi_pressed, suppress_bind_btn);
         if (ev == ButtonEvent::ShortPress) {
             ESP_LOGI(kTag, "Disarmed short press on BIND/WIFI -> sending CRSF RX_BIND");
             hal::sendElrsRxBindCommand();
@@ -208,7 +240,9 @@ extern "C" void app_main(void) {
     const bool uart1_ok = hal::initElrsUart1(CrsfConst::kBaudRate);
 
     // Disabled optional peripherals (disp_type == 0, serial_mode == 0, pwm_en_mask == 0)
-    // intentionally instantiate nothing here, consuming 0 B of idle heap/RAM.
+    // instantiate nothing here, consuming strictly 0 B of idle heap/RAM.
+    (void)hal::initDisplayFromConfig(cfg, hal::millis32());
+
     const bool all_self_tests_ok =
         gpio_ok && s_health.nvs_ready && s_health.littlefs_ready &&
         s_health.adc_ready && uart0_ok && uart1_ok;
@@ -230,15 +264,21 @@ extern "C" void app_main(void) {
 
     if (enter_maintenance) {
         // Dedicated Wi-Fi-only Maintenance Mode path:
-        // NEVER initializes Bluepad32/BTstack so static BTDM DRAM is freed cleanly!
+        //   - NEVER initializes Bluepad32/BTstack so static BTDM DRAM is freed cleanly on Lite!
+        //   - NEVER starts TWAI CAN on RX so GPIO4 remains locked recessive HIGH!
         hal::startMaintenanceModeServices(cfg, &s_health);
         runMaintenanceLoop(&s_health);
     } else {
         // Normal Driving Mode path (0 B Wi-Fi initialized):
         //   - CPU0: Bluepad32 + BTstack Dual-Mode (BR/EDR + BLE) wireless gamepad stack (Lite only)
-        //   - CPU1: 333 Hz (3 ms) CRSF link + Rumble Engine task (priority 6) & Supervisor/WebSerial (priority 3)
+        //   - CPU1: 333 Hz CRSF link + Rumble Engine (prio 6), TWAI CAN Bridge (prio 5, RX only),
+        //           and Supervisor / WebSerial / ~10 Hz Diagnostic OSD (prio 3)
         (void)hal::startWirelessGamepadStackCpu0(cfg);
         (void)hal::startElrsCrsfLinkTaskCpu1(cfg);
+        (void)hal::startRxCanBridgeTaskCpu1(cfg);
+        if (s_health.power_rail_mv > 0u) {
+            hal::notifyRxCanPowerRail(s_health.power_rail_mv);
+        }
         if (xTaskCreatePinnedToCore(&supervisorCpu1Task,
                                     "r2m_sup_c1",
                                     8192,

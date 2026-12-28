@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hal/hal_can_rx.h"
 #include "hal/hal_gamepad_lite.h"
 #include "hal/hal_gpio.h"
 #include "hal/hal_ota_boot.h"
@@ -426,6 +427,7 @@ bool triggerElrsTxWifiMode() {
 }
 
 [[noreturn]] void enterElrsUsbPassthroughForever() {
+    stopRxCanBridgeForFailsafeLock();
     lockRxOutputsInFailsafe();
     initElrsUart1(CrsfConst::kBaudRate);
 

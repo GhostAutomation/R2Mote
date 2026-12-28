@@ -90,7 +90,7 @@ Streaming `POST /update` validates bytes `0x000..0x15F` (`352` bytes) on the fly
 - **Supported Commands (`"cmd"`, optional integer `"id"` echoed in response, `< 100 ms` latency)**:
   - `{"cmd":"GET_INFO","id":1}` -> role, flash MB, `fw_version`, active/next OTA partition, MAC, mDNS hostname, sentinel magic, operating mode, uptime.
   - `{"cmd":"GET_CONFIG","id":2}` -> `{"ok":true,"cmd":"GET_CONFIG","id":2,"config":{...all 26 keys...}}`.
-  - `{"cmd":"SET_CONFIG","id":3,"config":{...partial or full patch...}}` -> validates all fields, commits to NVS (`0x9000`), and applies `deadzone_pct`, `axis_inv_mask`, `lock_enabled`, `paired_mac`, per-category **Controller Rumble** toggles, `fs_timeout_ms`, and ELRS `telem_ratio` / `tx_pwr_mw` live without rebooting.
+  - `{"cmd":"SET_CONFIG","id":3,"config":{...partial or full patch...}}` -> validates all fields, commits to NVS (`0x9000`), and applies `deadzone_pct`, `axis_inv_mask`, `lock_enabled`, `paired_mac`, per-category **Controller Rumble** toggles, `can_rate_hz` (plus disarmed `can_kbps`), `fs_timeout_ms`, `disp_type`, `disp_rot`, `disp_bright`, `disp_sleep_s`, and ELRS `telem_ratio` / `tx_pwr_mw` live without rebooting.
   - `{"cmd":"GET_STATUS","id":4}` -> live `adc_pwr_mv` (`vbat_mv` + `vbat_pct` on Lite, `rx_vin_mv` on RX or from droid telemetry), `rf_linked`, `rf_lq_pct`, `rf_rssi_dbm`, button states, heap free/min, LittleFS usage, OTA rollback status, link/failsafe/pairing flags, plus live `"gamepad"` and `"telemetry"` objects:
     ```json
     "gamepad": {
