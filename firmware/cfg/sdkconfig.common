@@ -1,0 +1,24 @@
+# Shared ESP-IDF Kconfig defaults across all R2Mote targets (ADR 0003 & ADR 0007)
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_INFO=y
+
+# Classic ESP32-WROOM-32E @ 240 MHz (PSRAM strictly disabled to keep GPIO16/17 free)
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_SPIRAM=n
+CONFIG_ESP32_SPIRAM_SUPPORT=n
+
+# Keep UART ISR in IRAM for deterministic 420,000 baud CRSF traffic during NVS/flash ops
+CONFIG_UART_ISR_IN_IRAM=y
+
+# Custom partition tables
+CONFIG_PARTITION_TABLE_CUSTOM=y
+
+# HTTP server buffers sized for browser Fetch/CORS headers and OTA requests
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
+
+# Optimize for binary size within 1,920 KB Stage 1 4MB dual-OTA slots
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# 1 ms FreeRTOS tick resolution
+CONFIG_FREERTOS_HZ=1000
