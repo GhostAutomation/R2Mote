@@ -1,8 +1,8 @@
 {
   "name": "@r2mote/web-flasher",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Zero-backend Progressive Web App for flashing, ExpressLRS v4 radio provisioning, and live WebSerial/Wi-Fi NVS configuration of R2Mote Lite and R2Mote RX boards.",
+  "description": "Bilingual (FR/EN) R2Mote Project Showcase, 3D PCB Hardware Planner, and Zero-Backend Guided/Advanced Web Flasher PWA.",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,7 +16,8 @@
     "lucide-react": "^1.0.0",
     "pako": "^2.1.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "three": "^0.178.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
@@ -24,6 +25,7 @@
     "@types/pako": "^2.0.3",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.178.0",
     "@vitejs/plugin-react": "^4.3.4",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.1.0",

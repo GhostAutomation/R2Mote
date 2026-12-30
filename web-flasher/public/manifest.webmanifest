@@ -1,8 +1,8 @@
 {
-  "name": "R2Mote Web Flasher & Live Configurator",
+  "name": "R2Mote Portal — Web Flasher & Configurator",
   "short_name": "R2Mote",
-  "description": "Zero-backend Progressive Web App for USB flashing, 20 KB ESP-IDF NVS v2 synthesis, Stock ExpressLRS v4 radio provisioning, and live WebSerial / Maintenance Wi-Fi configuration.",
-  "start_url": "./",
+  "description": "Bilingual (FR/EN) zero-backend Progressive Web App for R2Mote hardware planning, guided step-by-step USB flashing, ExpressLRS v4 radio provisioning, and live NVS diagnostics.",
+  "start_url": "./#/configure",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",

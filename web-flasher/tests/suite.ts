@@ -74,6 +74,19 @@ import {
   type R2MoteConfig,
   validateConfig,
 } from '../src/types/r2mote';
+import {
+  buildTailoredShoppingList,
+  formatShoppingListCsv,
+  HARDWARE_TRAP_WARNINGS,
+} from '../src/lib/hardwareCatalog';
+import { detectInitialLocale, TRANSLATIONS } from '../src/lib/i18n';
+import {
+  applyPlannerToNvsConfig,
+  createDefaultPlannerState,
+  hasTier2HardwareSelection,
+  parsePortalHash,
+  serializePortalHash,
+} from '../src/lib/portalState';
 
 let passed = 0;
 let failed = 0;
@@ -533,11 +546,31 @@ async function main(): Promise<void> {
     assert.equal(rmb.ok, true);
     await sim.disconnect();
 
-    // Render full React App tree to static HTML to guarantee zero JSX/component runtime errors
-    const html = renderToStaticMarkup(React.createElement(App));
-    assert.ok(html.includes('R2MOTE'));
-    assert.ok(html.includes('ESP32-WROVER'));
-    assert.ok(html.includes('0x009000'));
+    // Render Showcase (default #/), Guided Wizard (#/configure), and Advanced (#/configure?mode=advanced)
+    const showcaseHtmlEn = renderToStaticMarkup(
+      React.createElement(App, { initialHash: '#/', initialLocale: 'en' })
+    );
+    assert.ok(showcaseHtmlEn.includes('R2MOTE'));
+    assert.ok(showcaseHtmlEn.includes('Configure'));
+    assert.ok(showcaseHtmlEn.includes('Early Development'));
+    assert.ok(showcaseHtmlEn.includes('ESP32-WROVER'));
+    assert.ok(!showcaseHtmlEn.toLowerCase().includes('ko-fi'), 'Ko-fi must remain deferred (#31)');
+
+    const showcaseHtmlFr = renderToStaticMarkup(
+      React.createElement(App, { initialHash: '#/', initialLocale: 'fr' })
+    );
+    assert.ok(showcaseHtmlFr.includes('Choix matériel'));
+    assert.ok(showcaseHtmlFr.includes('Early Development'));
+
+    const advHtml = renderToStaticMarkup(
+      React.createElement(App, {
+        initialHash: '#/configure?mode=advanced&tab=install',
+        initialLocale: 'en',
+      })
+    );
+    assert.ok(advHtml.includes('0x009000'));
+    assert.ok(advHtml.includes('Wizard Mode'));
+    assert.ok(advHtml.includes('Advanced Mode'));
   });
 
   // 10. End-to-End WebSerialR2MoteTransport & ELRS 420,000-Baud Passthrough Handshake
@@ -661,6 +694,123 @@ async function main(): Promise<void> {
         (p) => p.length === 6 && p.every((b, idx) => b === expectedBl[idx])
       )
     );
+  });
+
+  // 11. Shareable URL Hash-Query Router & Refresh Persistence (#28, #30)
+  await runTest('parsePortalHash & serializePortalHash round-trip Wizard/Advanced state across browser refreshes', () => {
+    const rootParsed = parsePortalHash('', { navigatorLang: 'fr-FR' });
+    assert.equal(rootParsed.view, 'showcase');
+    assert.equal(rootParsed.configureMode, 'wizard');
+    assert.equal(rootParsed.locale, 'fr');
+    assert.equal(serializePortalHash(rootParsed), '#/');
+
+    // Entering #/configure with no params defaults to Wizard Step 1 on R2Mote Lite 4MB with zero locked choices
+    const bareCfg = parsePortalHash('#/configure', { navigatorLang: 'en-US' });
+    assert.equal(bareCfg.view, 'configure');
+    assert.equal(bareCfg.configureMode, 'wizard');
+    assert.equal(bareCfg.wizardStep, 1);
+    assert.equal(bareCfg.role, 'R2MOTE_LITE');
+    assert.equal(bareCfg.flashMb, 4);
+    assert.equal(bareCfg.hasExplicitQuerySelections, false);
+
+    // Complex Wizard Step 3 state on RX 8MB with custom hardware options survives F5 round-trip
+    const customHash =
+      '#/configure?mode=wizard&step=3&role=rx&flash=8&txElrs=rp3_v2&rxElrs=rp1&txDisp=2&rxDisp=4&bat=lipo&pad=usb360&bus=uart&can=500&lang=fr';
+    const parsed = parsePortalHash(customHash);
+    assert.equal(parsed.view, 'configure');
+    assert.equal(parsed.configureMode, 'wizard');
+    assert.equal(parsed.wizardStep, 3);
+    assert.equal(parsed.role, 'R2MOTE_RX');
+    assert.equal(parsed.flashMb, 8);
+    assert.equal(parsed.planner.liteElrs, 'radiomaster_rp3_v2');
+    assert.equal(parsed.planner.rxElrs, 'radiomaster_rp1');
+    assert.equal(parsed.planner.liteDisplay, 2);
+    assert.equal(parsed.planner.rxDisplay, 4);
+    assert.equal(parsed.planner.liteBattery, 'lipo_jst');
+    assert.equal(parsed.planner.gamepad, 'usb_xbox360');
+    assert.equal(parsed.planner.droidBus, 'framed_uart');
+    assert.equal(parsed.planner.canKbps, 500);
+    assert.equal(parsed.locale, 'fr');
+    assert.equal(parsed.hasExplicitQuerySelections, true);
+
+    const reserialized = serializePortalHash(parsed);
+    const reparsed = parsePortalHash(reserialized);
+    assert.deepEqual(reparsed, parsed);
+  });
+
+  // 12. Non-Blocking Hardware Planner, Tier Maturity Badges, & NVS Mapping (#29)
+  await runTest('Hardware Planner generates Early Development vs Tier 2 BOMs and maps non-destructively to NVS', () => {
+    assert.equal(HARDWARE_TRAP_WARNINGS.length, 5);
+
+    const defPlan = createDefaultPlannerState();
+    assert.equal(hasTier2HardwareSelection('R2MOTE_LITE', defPlan), false);
+    assert.equal(hasTier2HardwareSelection('R2MOTE_RX', defPlan), false);
+
+    const baseItems = buildTailoredShoppingList(defPlan);
+    assert.ok(baseItems.every((i) => i.tier === 'early_dev'));
+    assert.ok(baseItems.some((i) => i.id === 'lite_bat_18650'));
+    assert.ok(!baseItems.some((i) => i.id === 'lite_bat_lipo'));
+    assert.ok(!baseItems.some((i) => i.id === 'lite_usb_host'));
+
+    // Selecting LiPo + USB Xbox 360 + PWM servos swaps battery and marks Tier 2 items accurately
+    const tier2Plan = {
+      ...defPlan,
+      gamepad: 'usb_xbox360' as const,
+      liteBattery: 'lipo_jst' as const,
+      droidBus: 'pwm_servo' as const,
+      liteDisplay: 2 as const,
+      rxDisplay: 3 as const,
+      canKbps: 500 as const,
+    };
+    assert.equal(hasTier2HardwareSelection('R2MOTE_LITE', tier2Plan), true);
+    assert.equal(hasTier2HardwareSelection('R2MOTE_RX', tier2Plan), true);
+
+    const t2Items = buildTailoredShoppingList(tier2Plan);
+    assert.ok(!t2Items.some((i) => i.id === 'lite_bat_18650'));
+    assert.ok(t2Items.some((i) => i.id === 'lite_bat_lipo'));
+    assert.equal(t2Items.find((i) => i.id === 'lite_usb_host')?.tier, 'tier2_planned');
+    assert.equal(t2Items.find((i) => i.id === 'rx_pwm_hdrs')?.tier, 'tier2_planned');
+    assert.equal(t2Items.find((i) => i.id === 'lite_display')?.tier, 'early_dev');
+
+    const csv = formatShoppingListCsv(t2Items, 'fr');
+    assert.ok(csv.includes('Early Development (Tier 1)'));
+    assert.ok(csv.includes('PCB Footprint Ready - Tier 2 Firmware Planned'));
+
+    // Mapped NVS config must pass strict C++ parity validation and synthesize valid 20 KB nvs.bin
+    const mappedRx = applyPlannerToNvsConfig(createDefaultConfig('R2MOTE_RX'), 'R2MOTE_RX', tier2Plan);
+    assert.equal(mappedRx.disp_type, 3);
+    assert.equal(mappedRx.can_kbps, 500);
+    assert.equal(mappedRx.pwm_en_mask, 0x0f);
+    assert.equal(validateConfig(mappedRx).ok, true);
+    assert.equal(synthesizeNvsPartition(mappedRx).length, 20480);
+  });
+
+  // 13. Bilingual FR/EN Detection & All 5 Wizard Steps SSR Render (#28, #30)
+  await runTest('Locale detection & all 5 Guided Wizard steps render cleanly in FR and EN', () => {
+    assert.equal(detectInitialLocale({ navigatorLang: 'fr-FR' }), 'fr');
+    assert.equal(detectInitialLocale({ navigatorLang: 'en-GB' }), 'en');
+    assert.equal(detectInitialLocale({ storedLang: 'en', navigatorLang: 'fr-FR' }), 'en');
+    assert.equal(detectInitialLocale({ urlLang: 'fr', storedLang: 'en', navigatorLang: 'en-US' }), 'fr');
+
+    for (const lang of ['fr', 'en'] as const) {
+      assert.ok(TRANSLATIONS[lang].hero.configureBtn.length > 0);
+      for (const step of [1, 2, 3, 4, 5] as const) {
+        const html = renderToStaticMarkup(
+          React.createElement(App, {
+            initialHash: `#/configure?mode=wizard&step=${step}&role=lite&lang=${lang}`,
+            initialLocale: lang,
+          })
+        );
+        const stepKey = `step${step}Title` as
+          | 'step1Title'
+          | 'step2Title'
+          | 'step3Title'
+          | 'step4Title'
+          | 'step5Title';
+        const expectedTitleHtml = TRANSLATIONS[lang].wizard[stepKey].replace(/&/g, '&amp;');
+        assert.ok(html.includes(expectedTitleHtml));
+      }
+    }
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

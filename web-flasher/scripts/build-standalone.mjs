@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Standalone Production PWA Builder (esbuild + Tailwind CSS v4 programmatic compiler)
+// Standalone Production PWA Builder (esbuild ESM code-splitting + Tailwind CSS v4 programmatic compiler)
 // Works identically with local `node_modules` OR preinstalled `/app/node_modules` in offline sandboxes.
 
 import { execFileSync } from 'node:child_process';
@@ -112,7 +112,7 @@ async function main() {
   const cssPath = path.join(assetsDir, 'app.css');
   fs.writeFileSync(cssPath, compiledCss, 'utf8');
 
-  // 3. Bundle TypeScript + React TSX via esbuild
+  // 3. Bundle TypeScript + React TSX via esbuild with ESM code-splitting so Showcase3DScene + three lazy-load
   const esbuildBin = findEsbuildBin();
   const hasNpmEsptool = fs.existsSync(path.join(rootDir, 'node_modules', 'esptool-js', 'package.json'));
   const bridgePath = path.join(
@@ -122,7 +122,6 @@ async function main() {
     hasNpmEsptool ? 'esptoolBridge.npm.ts' : 'esptoolBridge.builtin.ts'
   );
 
-  const jsOutPath = path.join(assetsDir, 'app.js');
   const nodePaths = [
     path.join(rootDir, 'node_modules'),
     '/app/node_modules',
@@ -133,6 +132,7 @@ async function main() {
     [
       path.join(rootDir, 'src', 'main.tsx'),
       '--bundle',
+      '--splitting',
       '--format=esm',
       '--platform=browser',
       '--target=es2022',
@@ -141,7 +141,9 @@ async function main() {
       '--define:process.env.NODE_ENV="production"',
       `--alias:@r2mote/esptool-bridge=${bridgePath}`,
       '--loader:.css=empty',
-      `--outfile=${jsOutPath}`,
+      '--entry-names=app',
+      '--chunk-names=chunk-[name]-[hash]',
+      `--outdir=${assetsDir}`,
     ],
     {
       cwd: rootDir,
@@ -166,13 +168,16 @@ async function main() {
     );
   fs.writeFileSync(path.join(distDir, 'index.html'), prodHtml, 'utf8');
 
-  const jsStat = fs.statSync(jsOutPath);
+  const jsFiles = fs
+    .readdirSync(assetsDir)
+    .filter((n) => n.endsWith('.js'))
+    .map((n) => ({ name: n, size: fs.statSync(path.join(assetsDir, n)).size }));
   const cssStat = fs.statSync(cssPath);
-  console.log(
-    `[OK] Production bundle written to ${distDir}:\n` +
-      `  - assets/app.js  : ${(jsStat.size / 1024).toFixed(1)} KB (${jsStat.size.toLocaleString()} B)\n` +
-      `  - assets/app.css : ${(cssStat.size / 1024).toFixed(1)} KB (${cssStat.size.toLocaleString()} B)`
-  );
+  console.log(`[OK] Production code-split bundle written to ${distDir}:`);
+  for (const f of jsFiles) {
+    console.log(`  - assets/${f.name} : ${(f.size / 1024).toFixed(1)} KB (${f.size.toLocaleString()} B)`);
+  }
+  console.log(`  - assets/app.css : ${(cssStat.size / 1024).toFixed(1)} KB (${cssStat.size.toLocaleString()} B)`);
 }
 
 main().catch((err) => {
