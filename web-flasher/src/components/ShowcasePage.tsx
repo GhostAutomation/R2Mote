@@ -150,8 +150,8 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({
   const handleDownloadCsv = () => {
     const csv = formatShoppingListCsv(shoppingList, locale);
     triggerBrowserDownload(
+      csv,
       `r2mote-shopping-list-${locale}.csv`,
-      new TextEncoder().encode(csv),
       'text/csv;charset=utf-8'
     );
   };
