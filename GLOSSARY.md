@@ -23,9 +23,18 @@ Portable C++ client library for Arduino and PlatformIO droid brains (AVR Mega, E
 Private mobile companion application dedicated exclusively to configuring and inspecting C2B5 over short-range Bluetooth, kept separate from the shared **R2Mote** hardware ecosystem.
 
 **R2Mote Web Flasher**:
-Zero-backend browser portal allowing builders to install **R2Mote Lite** and **R2Mote RX** firmware over USB, provision attached ExpressLRS v4 radio sub-modules (via guided presets or custom binary upload), customize runtime NVS settings and per-category **Controller Rumble** toggles, test live inputs over USB and **Maintenance Mode** Wi-Fi, and (in Tier 2) edit **Droid Telemetry** lookup tables and multi-page **OSD Layout** screens.
+Bilingual (`FR` / `EN`) zero-backend browser portal combining the **R2Mote** project showcase and **Hardware Planner** with a dual-mode **Configure** workspace (**Wizard Mode** by default and **Advanced Mode**) for installing firmware, provisioning ExpressLRS v4 radio sub-modules, customizing runtime settings and **Controller Rumble**, testing live inputs, and (in Tier 2) editing **Droid Telemetry** lookup tables and multi-page **OSD Layout** screens.
 
 ## Concepts
+
+**Hardware Planner**:
+Interactive, non-blocking bill-of-materials advisor on the **R2Mote** showcase page that helps builders identify required and optional **Carrier Board** components for their gamepad and droid setup while optionally pre-filling **R2Mote Web Flasher** without restricting later changes.
+
+**Wizard Mode**:
+Default step-by-step guided workflow inside **R2Mote Web Flasher** that walks builders one action at a time through board selection, USB firmware installation, ExpressLRS sub-module provisioning, physical RF and gamepad binding, and live readiness verification.
+
+**Advanced Mode**:
+Expert multi-tab workspace inside **R2Mote Web Flasher** providing direct access to multi-offset flashing, custom radio binaries, full runtime parameter editing, and live protocol diagnostics.
 
 **Droid Telemetry**:
 Live health and activity state originating from the droid—battery levels, bus presence, RF link quality, active sound playback (whether a sound is playing and its identifier), active choreography/FX, and custom community values—sent back from **R2Mote RX** to **R2Mote Lite** or **R2Mote Pro**.
